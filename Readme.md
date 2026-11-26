@@ -32,6 +32,32 @@ người dùng tự đặt không bị mất khi bot restart.
   **gần nhất** bạn vừa nhắn tin. Nếu chưa đặt lời tạm biệt hoặc chưa từng
   nhắn tin ở kênh nào, bot sẽ bỏ qua lặng lẽ.
 
+### Playlist nhạc (`playlist`)
+
+Server đã có bot phát nhạc riêng (prefix `m!`); Callera chỉ làm **sổ ghi chép
+playlist** để không phải đi tìm lại từng bài mỗi lần muốn nghe một set quen.
+Callera cố ý **không** tự gửi `m!play` vào kênh — bot tự gọi bot dễ tạo vòng
+lặp và dễ bị coi là spam, nên người dùng copy khối lệnh rồi tự dán.
+
+- `/playlist create ten:<tên>` — tạo playlist của riêng bạn (tối đa 20
+  playlist/người/server)
+- `/playlist add ten:<tên> bai:<nội dung>` — thêm bài. Nhập `m!play Túy Âm`
+  hoặc gõ thẳng `Túy Âm` đều được (tự chuẩn hoá về `m!play ...`). Nhiều bài
+  một lượt thì cách nhau bằng dấu `|`
+- `/playlist remove ten:<tên> bai:<nội dung>` — xoá bài theo so khớp **không
+  phân biệt hoa thường và dấu** (`tuy am` khớp `Túy Âm`); không khớp thì không
+  xoá gì, chỉ gợi ý bài gần giống. Cũng xoá được bằng số thứ tự
+- `/playlist show ten:<tên> [so_luong] [tat_ca] [cua]` — xem nội dung dạng mỗi
+  bài 1 dòng, mặc định 20 bài/trang, có nút `◀ ▶` lật trang; `tat_ca:true` để
+  hiện toàn bộ, `cua:@ai_đó` để xem playlist người khác
+- `/playlist list` — liệt kê playlist của bạn trong server
+- `/playlist delete ten:<tên>` — xoá hẳn playlist (có bước xác nhận)
+- **Nút `📋 Copy nội dung`** — gửi riêng cho bạn đúng khối text thô để copy
+  một lần rồi dán cho bot nhạc. Playlist dài quá 1 message thì tự chia khối và
+  đính kèm file `.txt` đầy đủ
+
+Chi tiết thiết kế + lý do từng quyết định: xem `docs/playlist-feature-plan.md`.
+
 ## Cấu trúc dự án
 
 ```
@@ -54,14 +80,16 @@ discord-image-bot/
 │   ├── pixabay.py
 │   └── aggregator.py
 │
-├── db/                      # Lớp dữ liệu SQLite — chỉ dùng cho module farewell
+├── db/                      # Lớp dữ liệu SQLite (farewell, playlist, config)
 │   ├── connection.py         # init_db() — mở kết nối, tạo bảng nếu chưa có
-│   └── farewell_repository.py # get/set/clear_farewell()
+│   ├── farewell_repository.py # get/set/clear_farewell()
+│   └── playlist_repository.py # CRUD playlist + bài hát
 │
 ├── utils/                   # Hàm dùng chung
 │   ├── text.py                # normalize_text()
 │   ├── image_processing.py    # download_image_bytes(), blur_image_bytes()
 │   ├── embeds.py               # build_image_embed()
+│   ├── playlist_format.py      # chuẩn hoá "m!play ...", cắt trang, render khối copy
 │   └── last_channel_tracker.py # theo dõi kênh chat gần nhất mỗi user (RAM)
 │
 └── cogs/                    # Mỗi tính năng = 1 file
@@ -70,6 +98,7 @@ discord-image-bot/
     ├── battle.py
     ├── guess.py
     ├── blur_guess.py
+    ├── playlist.py
     └── farewell.py
 ```
 

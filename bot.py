@@ -98,6 +98,7 @@ INITIAL_EXTENSIONS = [
     "cogs.feature_toggle",
     "cogs.personality",
     "cogs.ask",
+    "cogs.playlist",
 ]
 
 @bot.event
