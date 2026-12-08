@@ -43,7 +43,10 @@ lặp và dễ bị coi là spam, nên người dùng copy khối lệnh rồi t
   playlist/người/server)
 - `/playlist add ten:<tên> bai:<nội dung>` — thêm bài. Nhập `m!play Túy Âm`
   hoặc gõ thẳng `Túy Âm` đều được (tự chuẩn hoá về `m!play ...`). Nhiều bài
-  một lượt thì cách nhau bằng dấu `|`
+  một lượt thì cách nhau bằng dấu `|`; bài có dấu `|` trong tên thì gõ `\|`
+- Tên playlist và tên bài **không chặn ký hiệu nào** — dấu câu, emoji,
+  markdown, backtick đều được; chỉ giới hạn độ dài (64 ký tự/tên,
+  200 ký tự/bài)
 - `/playlist remove ten:<tên> bai:<nội dung>` — xoá bài theo so khớp **không
   phân biệt hoa thường và dấu** (`tuy am` khớp `Túy Âm`); không khớp thì không
   xoá gì, chỉ gợi ý bài gần giống. Cũng xoá được bằng số thứ tự

@@ -33,10 +33,12 @@ from discord.ext import commands
 
 from db import playlist_repository as repo
 from utils.playlist_format import (
+    MAX_NAME_LENGTH,
     MUSIC_PREFIX,
     PlaylistFormatError,
     chunk_for_messages,
     entry_key,
+    has_fence,
     name_key,
     normalize_entry,
     paginate,
@@ -62,6 +64,29 @@ AUTOCOMPLETE_LIMIT = 25
 SUGGESTION_COUNT = 3
 
 _FILENAME_SAFE = re.compile(r"[^\w\-]+", re.UNICODE)
+
+# Tên playlist và tên bài KHÔNG bị giới hạn loại ký tự (xem validate_name),
+# nên người dùng đặt được playlist tên "@everyone" — và tên đó được in thẳng
+# vào message content mỗi lần /playlist show. discord.utils.escape_markdown()
+# chỉ chặn markdown, KHÔNG chặn mention, nên mọi message có chứa nội dung do
+# người dùng tự nhập đều phải gửi kèm allowed_mentions=NO_PING.
+NO_PING = discord.AllowedMentions.none()
+
+FULL_FILE_NOTE = "📄 Bản đầy đủ trong 1 file, copy một phát cho gọn:"
+
+# Tên bài KHÔNG bị chặn ký hiệu nào, kể cả backtick. Nhưng dãy 3 backtick
+# trùng đúng chuỗi đóng code block của Discord nên lúc hiển thị phải chèn ký
+# tự vô hình vào giữa (utils.playlist_format._escape_fence) — nghĩa là khối
+# text trên màn hình không còn khớp từng ký tự với dữ liệu gốc. Nói thẳng cho
+# người dùng biết và đưa file nguyên văn, thay vì để họ copy ra lệnh sai mà
+# không hiểu tại sao.
+# (Chú ý: chuỗi dưới đây KHÔNG được chứa 3 backtick thật, nếu không chính
+# message thông báo lại tự vỡ khung.)
+FENCE_ESCAPED_NOTE = (
+    "📄 Có bài chứa dãy 3 dấu nháy ngược liền nhau nên khối text trên phải "
+    "chèn ký tự vô hình để khỏi vỡ khung. **File dưới đây là bản nguyên văn** "
+    "— dùng file để copy cho chắc."
+)
 
 
 def _safe_filename(name: str) -> str:
@@ -158,6 +183,7 @@ class PlaylistShowView(discord.ui.View):
             "Nút lật trang chỉ dành cho người gọi lệnh — mày gõ "
             "`/playlist show` để có bản của riêng mày nhé. Nút 📋 thì cứ bấm thoải mái.",
             ephemeral=True,
+            allowed_mentions=NO_PING,
         )
         return False
 
@@ -167,7 +193,9 @@ class PlaylistShowView(discord.ui.View):
             return
         self.index = max(0, self.index - 1)
         self._sync_buttons()
-        await interaction.response.edit_message(content=self.render(), view=self)
+        await interaction.response.edit_message(
+            content=self.render(), view=self, allowed_mentions=NO_PING
+        )
 
     @discord.ui.button(label="Sau", emoji="▶", style=discord.ButtonStyle.secondary)
     async def next_page(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -175,7 +203,9 @@ class PlaylistShowView(discord.ui.View):
             return
         self.index = min(len(self.pages) - 1, self.index + 1)
         self._sync_buttons()
-        await interaction.response.edit_message(content=self.render(), view=self)
+        await interaction.response.edit_message(
+            content=self.render(), view=self, allowed_mentions=NO_PING
+        )
 
     @discord.ui.button(label="Copy nội dung", emoji="📋", style=discord.ButtonStyle.primary)
     async def copy_content(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -220,7 +250,7 @@ class ConfirmDeleteView(discord.ui.View):
         if interaction.user.id == self.invoker_id:
             return True
         await interaction.response.send_message(
-            "Đây không phải playlist của mày.", ephemeral=True
+            "Đây không phải playlist của mày.", ephemeral=True, allowed_mentions=NO_PING
         )
         return False
 
@@ -232,6 +262,7 @@ class ConfirmDeleteView(discord.ui.View):
         await interaction.response.edit_message(
             content=f"🗑️ Đã xoá playlist **{name}** cùng {self.playlist.item_count} bài trong đó.",
             view=None,
+            allowed_mentions=NO_PING,
         )
 
     @discord.ui.button(label="Thôi", style=discord.ButtonStyle.secondary)
@@ -239,7 +270,9 @@ class ConfirmDeleteView(discord.ui.View):
         name = discord.utils.escape_markdown(self.playlist.name)
         self.stop()
         await interaction.response.edit_message(
-            content=f"Ok, giữ nguyên playlist **{name}**.", view=None
+            content=f"Ok, giữ nguyên playlist **{name}**.",
+            view=None,
+            allowed_mentions=NO_PING,
         )
 
     async def on_timeout(self) -> None:
@@ -247,7 +280,9 @@ class ConfirmDeleteView(discord.ui.View):
             return
         try:
             await self.origin.edit_original_response(
-                content="Hết thời gian xác nhận, không xoá gì cả.", view=None
+                content="Hết thời gian xác nhận, không xoá gì cả.",
+                view=None,
+                allowed_mentions=NO_PING,
             )
         except discord.HTTPException:
             pass
@@ -264,21 +299,32 @@ async def send_copyable(
     """
     if not lines:
         await interaction.response.send_message(
-            "Playlist này đang trống, chưa có gì để copy.", ephemeral=True
+            "Playlist này đang trống, chưa có gì để copy.",
+            ephemeral=True,
+            allowed_mentions=NO_PING,
         )
         return
 
     chunks = chunk_for_messages(lines, COPY_CHAR_BUDGET)
-    if len(chunks) == 1:
-        await interaction.response.send_message(chunks[0], ephemeral=True)
-        return
+    escaped = has_fence(lines)
 
-    await interaction.response.send_message(chunks[0], ephemeral=True)
-    for chunk in chunks[1:-1]:
-        await interaction.followup.send(chunk, ephemeral=True)
-    await interaction.followup.send(
-        chunks[-1], file=_as_file(playlist_name, lines), ephemeral=True
+    await interaction.response.send_message(
+        chunks[0], ephemeral=True, allowed_mentions=NO_PING
     )
+    for chunk in chunks[1:]:
+        await interaction.followup.send(chunk, ephemeral=True, allowed_mentions=NO_PING)
+
+    # File .txt là bản NGUYÊN VĂN (render_plain, không qua escape). Đính kèm
+    # trong 2 trường hợp: nội dung dài hơn 1 message, hoặc có dòng chứa dãy 3
+    # backtick nên khối trên đã phải chèn ký tự vô hình để khỏi vỡ — lúc đó
+    # khối hiển thị không còn khớp từng ký tự với dữ liệu gốc nữa.
+    if len(chunks) > 1 or escaped:
+        await interaction.followup.send(
+            FENCE_ESCAPED_NOTE if escaped else FULL_FILE_NOTE,
+            file=_as_file(playlist_name, lines),
+            ephemeral=True,
+            allowed_mentions=NO_PING,
+        )
 
 
 async def send_full_dump(
@@ -305,21 +351,29 @@ async def send_full_dump(
             invoker_id=interaction.user.id,
         )
         await interaction.response.send_message(
-            f"{header}\n{chunks[0]}", view=view, ephemeral=ephemeral
+            f"{header}\n{chunks[0]}",
+            view=view,
+            ephemeral=ephemeral,
+            allowed_mentions=NO_PING,
         )
         if not ephemeral:
             view.message = await interaction.original_response()
         return
 
     await interaction.response.send_message(
-        f"{header} · chia {len(chunks)} phần\n{chunks[0]}", ephemeral=ephemeral
+        f"{header} · chia {len(chunks)} phần\n{chunks[0]}",
+        ephemeral=ephemeral,
+        allowed_mentions=NO_PING,
     )
     for chunk in chunks[1:-1]:
-        await interaction.followup.send(chunk, ephemeral=ephemeral)
+        await interaction.followup.send(
+            chunk, ephemeral=ephemeral, allowed_mentions=NO_PING
+        )
     await interaction.followup.send(
         chunks[-1],
         file=_as_file(playlist.name, lines),
         ephemeral=ephemeral,
+        allowed_mentions=NO_PING,
     )
 
 
@@ -385,7 +439,9 @@ class PlaylistCog(commands.Cog):
         try:
             name = validate_name(ten)
         except PlaylistFormatError as exc:
-            await interaction.response.send_message(f"❌ {exc}", ephemeral=True)
+            await interaction.response.send_message(
+                f"❌ {exc}", ephemeral=True, allowed_mentions=NO_PING
+            )
             return None
 
         playlist = await repo.get_playlist(self.db, interaction.guild.id, owner_id, name)
@@ -405,6 +461,7 @@ class PlaylistCog(commands.Cog):
         await interaction.response.send_message(
             f"❌ Không tìm thấy playlist **{discord.utils.escape_markdown(name)}**.{hint}",
             ephemeral=True,
+            allowed_mentions=NO_PING,
         )
         return None
 
@@ -413,12 +470,14 @@ class PlaylistCog(commands.Cog):
     # ------------------------------------------------------------------
 
     @playlist.command(name="create", description="Tạo một playlist mới của riêng bạn")
-    @app_commands.describe(ten="Tên playlist, ví dụ: Chill tối (chữ, số, khoảng trắng, - và _)")
+    @app_commands.describe(ten=f"Tên playlist, ví dụ: Chill tối 🎵 (tối đa {MAX_NAME_LENGTH} ký tự)")
     async def create(self, interaction: discord.Interaction, ten: str):
         try:
             name = validate_name(ten)
         except PlaylistFormatError as exc:
-            await interaction.response.send_message(f"❌ {exc}", ephemeral=True)
+            await interaction.response.send_message(
+                f"❌ {exc}", ephemeral=True, allowed_mentions=NO_PING
+            )
             return
 
         total = await repo.count_playlists(self.db, interaction.guild.id, interaction.user.id)
@@ -427,6 +486,7 @@ class PlaylistCog(commands.Cog):
                 f"❌ Mày đã có {total} playlist rồi, tối đa {MAX_PLAYLISTS_PER_USER}. "
                 "Xoá bớt bằng `/playlist delete` trước đã.",
                 ephemeral=True,
+                allowed_mentions=NO_PING,
             )
             return
 
@@ -439,6 +499,7 @@ class PlaylistCog(commands.Cog):
                 f"❌ Mày đã có playlist tên **{safe_name}** rồi (tên không phân biệt "
                 "hoa thường và dấu). Đặt tên khác đi.",
                 ephemeral=True,
+                allowed_mentions=NO_PING,
             )
             return
 
@@ -446,6 +507,7 @@ class PlaylistCog(commands.Cog):
             f"✅ Đã tạo playlist **{safe_name}**.\n"
             f"Thêm bài: `/playlist add ten:{name} bai:Túy Âm`",
             ephemeral=True,
+            allowed_mentions=NO_PING,
         )
 
     @playlist.command(name="add", description="Thêm bài vào playlist của bạn")
@@ -463,6 +525,7 @@ class PlaylistCog(commands.Cog):
             await interaction.response.send_message(
                 f"❌ Playlist này đã đủ {MAX_ITEMS_PER_PLAYLIST} bài, không thêm được nữa.",
                 ephemeral=True,
+                allowed_mentions=NO_PING,
             )
             return
 
@@ -471,6 +534,7 @@ class PlaylistCog(commands.Cog):
             await interaction.response.send_message(
                 f'❌ Chưa nhập bài nào. Ví dụ: `bai:Túy Âm` hoặc `bai:{MUSIC_PREFIX} Túy Âm`',
                 ephemeral=True,
+                allowed_mentions=NO_PING,
             )
             return
         if len(raw_entries) > MAX_ADD_PER_CALL:
@@ -478,6 +542,7 @@ class PlaylistCog(commands.Cog):
                 f"❌ Một lần chỉ thêm được tối đa {MAX_ADD_PER_CALL} bài "
                 f"(mày nhập {len(raw_entries)}). Chia ra vài lần gọi nhé.",
                 ephemeral=True,
+                allowed_mentions=NO_PING,
             )
             return
 
@@ -519,7 +584,9 @@ class PlaylistCog(commands.Cog):
         if invalid:
             parts.append("❌ Bỏ qua dòng không hợp lệ:\n" + "\n".join(invalid[:5]))
 
-        await interaction.response.send_message("\n\n".join(parts)[:2000], ephemeral=True)
+        await interaction.response.send_message(
+            "\n\n".join(parts)[:2000], ephemeral=True, allowed_mentions=NO_PING
+        )
 
     @playlist.command(name="remove", description="Xoá một bài khỏi playlist của bạn")
     @app_commands.describe(
@@ -542,7 +609,9 @@ class PlaylistCog(commands.Cog):
             normalized = normalize_entry(raw)
         except PlaylistFormatError as exc:
             if not raw.isdigit():
-                await interaction.response.send_message(f"❌ {exc}", ephemeral=True)
+                await interaction.response.send_message(
+                    f"❌ {exc}", ephemeral=True, allowed_mentions=NO_PING
+                )
                 return
         else:
             removed = await repo.remove_item_by_key(
@@ -558,6 +627,7 @@ class PlaylistCog(commands.Cog):
             await interaction.response.send_message(
                 f"🗑️ Đã xoá khỏi **{safe_name}** (còn {left} bài):\n{render_block([removed])}",
                 ephemeral=True,
+                allowed_mentions=NO_PING,
             )
             return
 
@@ -567,7 +637,9 @@ class PlaylistCog(commands.Cog):
         suggestions = self._close_matches(raw, items)
         if suggestions:
             message += "\nÝ mày là một trong mấy bài này?\n" + render_block(suggestions)
-        await interaction.response.send_message(message, ephemeral=True)
+        await interaction.response.send_message(
+            message, ephemeral=True, allowed_mentions=NO_PING
+        )
 
     @staticmethod
     def _close_matches(raw: str, items: list[str]) -> list[str]:
@@ -594,6 +666,7 @@ class PlaylistCog(commands.Cog):
             f"cùng {playlist.item_count} bài trong đó? Không hoàn tác được đâu.",
             view=view,
             ephemeral=True,
+            allowed_mentions=NO_PING,
         )
         view.origin = interaction
 
@@ -625,6 +698,7 @@ class PlaylistCog(commands.Cog):
                 f"Playlist **{safe_name}** đang trống.\n"
                 f"Thêm bài: `/playlist add ten:{playlist.name} bai:Túy Âm`",
                 ephemeral=True,
+                allowed_mentions=NO_PING,
             )
             return
 
@@ -641,7 +715,9 @@ class PlaylistCog(commands.Cog):
             page_size=so_luong,
             invoker_id=interaction.user.id,
         )
-        await interaction.response.send_message(content=view.render(), view=view)
+        await interaction.response.send_message(
+            content=view.render(), view=view, allowed_mentions=NO_PING
+        )
         view.message = await interaction.original_response()
 
     @playlist.command(name="list", description="Liệt kê các playlist của bạn trong server này")
@@ -654,6 +730,7 @@ class PlaylistCog(commands.Cog):
                 "Mày chưa có playlist nào ở server này. Tạo bằng "
                 "`/playlist create ten:Chill tối`.",
                 ephemeral=True,
+                allowed_mentions=NO_PING,
             )
             return
 
@@ -667,6 +744,7 @@ class PlaylistCog(commands.Cog):
             f"🎵 Playlist của mày ({len(playlists)}/{MAX_PLAYLISTS_PER_USER}):\n"
             + "\n".join(rows)[:1800],
             ephemeral=True,
+            allowed_mentions=NO_PING,
         )
 
     @staticmethod

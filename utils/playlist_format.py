@@ -12,6 +12,7 @@ dán được thẳng vào chat cho bot nhạc chạy.
 """
 
 import re
+import unicodedata
 from collections.abc import Sequence
 
 from .text import normalize_text
@@ -28,19 +29,34 @@ MUSIC_PREFIX = "m!play"
 # ("Play With Fire"), bóc đi là mất tên bài.
 ACCEPTED_PREFIXES = ("m!play", "m!p", "m!", "!play", "!p", "/play", "/p")
 
-MAX_NAME_LENGTH = 32
+# Tên playlist 64 ký tự là để vừa nhãn autocomplete của Discord: nhãn gợi ý
+# là "<tên> (<n> bài)" và Discord chặn cứng nhãn ở 100 ký tự.
+MAX_NAME_LENGTH = 64
 MAX_ENTRY_LENGTH = 200
-
-# Tên playlist: chỉ chữ (có dấu tiếng Việt), số, khoảng trắng, gạch ngang,
-# gạch dưới. \w ở chế độ unicode đã bao gồm chữ có dấu và dấu gạch dưới.
-_NAME_PATTERN = re.compile(r"[\w \-]+", re.UNICODE)
 
 # Tách nhiều bài trong 1 lần nhập: theo newline hoặc dấu |. Ô nhập của slash
 # command là 1 dòng (không gõ được Enter) nên dấu | là cách khả thi duy nhất
 # để thêm nhiều bài một lượt; vẫn hỗ trợ newline cho trường hợp dán từ ngoài.
 _SPLIT_PATTERN = re.compile(r"[\n|]+")
 
+# Dấu | là KÝ HIỆU DUY NHẤT có nghĩa đặc biệt khi nhập. Để nó vẫn không bị
+# "chặn", gõ \| là lấy được dấu | nguyên văn vào tên bài. Chỗ giữ tạm dùng
+# \x00 — an toàn vì _sanitize() đã dọn sạch mọi ký tự điều khiển, nên không
+# bao giờ đụng dữ liệu thật của người dùng.
+_ESCAPED_PIPE = "\\|"
+_PIPE_PLACEHOLDER = "\x00"
+
 _WHITESPACE_PATTERN = re.compile(r"\s+")
+
+# Dãy 3 backtick trở lên: đúng chuỗi đóng/mở code block của Discord, lọt vào
+# giữa nội dung là vỡ khối đang in. Không chặn ở input (dữ liệu lưu nguyên
+# văn), chỉ chèn ký tự vô hình lúc RENDER — xem _escape_fence().
+_FENCE_PATTERN = re.compile(r"`{3,}")
+
+# Zero-width space dùng để cắt dãy backtick cho Discord không coi đó là
+# chuỗi đóng code block. Viết bằng chr() thay vì dán ký tự thật vào source,
+# để người đọc file này còn thấy là nó tồn tại.
+_ZERO_WIDTH = chr(0x200B)
 
 
 class PlaylistFormatError(ValueError):
@@ -53,32 +69,42 @@ def _collapse(raw: str) -> str:
     return _WHITESPACE_PATTERN.sub(" ", raw).strip()
 
 
-def _strip_backticks(raw: str) -> str:
-    """Bỏ dấu backtick khỏi input người dùng.
+def _sanitize(raw: str) -> str:
+    """KHÔNG bỏ bất kỳ ký hiệu nào — dấu câu, emoji, backtick, chữ của mọi
+    ngôn ngữ đều được giữ nguyên y như người dùng nhập.
 
-    Nội dung playlist được hiển thị trong code block 3 backtick; để lọt 1 dấu
-    backtick vào là vỡ cả khối, mà khối đó chính là thứ người dùng copy đi
-    dán — vỡ khối nghĩa là copy ra lệnh sai.
+    Việc duy nhất hàm này làm: đổi **ký tự điều khiển** (newline, tab,
+    \\x00...) thành khoảng trắng rồi để _collapse() gộp lại. Đây không phải
+    chặn ký hiệu mà là giữ đúng định dạng "mỗi bài một dòng": một dấu newline
+    lọt vào giữa tên bài là dòng đó bị tách làm hai, dán sang bot nhạc thành
+    2 lệnh sai. Đổi chứ không bỏ hẳn, vì bỏ hẳn thì "Bài A\\nBài B" dính liền
+    thành "Bài ABài B".
+
+    Riêng dãy ``` thì được xử lý ở tầng HIỂN THỊ (xem _escape_fence), không
+    phải ở đây — dữ liệu lưu trong DB luôn là nguyên văn.
     """
-    return raw.replace("`", "")
+    return "".join(
+        " " if unicodedata.category(char) == "Cc" else char for char in raw
+    )
 
 
 def validate_name(raw: str) -> str:
     """Kiểm tra + trả về tên playlist đã chuẩn hoá khoảng trắng.
 
-    Raise PlaylistFormatError kèm thông báo tiếng Việt nếu tên không hợp lệ.
+    Cố ý KHÔNG giới hạn ký hiệu: "Lofi 2.0", "K-Pop & US-UK", "Chill: tập 1",
+    "Nhạc 🎵", "a`b`c" đều hợp lệ. Hai thứ duy nhất bị chặn là tên rỗng và
+    tên quá dài — đều là giới hạn độ dài, không phải giới hạn ký hiệu.
+
+    Lưu ý cho người gọi: tên playlist do người dùng tự đặt nên có thể chứa
+    "@everyone"; mọi message in tên ra PHẢI gửi kèm AllowedMentions.none()
+    (xem NO_PING trong cogs/playlist.py) — escape_markdown không chặn mention.
     """
-    name = _collapse(_strip_backticks(raw))
+    name = _collapse(_sanitize(raw))
     if not name:
         raise PlaylistFormatError("Tên playlist không được để trống.")
     if len(name) > MAX_NAME_LENGTH:
         raise PlaylistFormatError(
             f"Tên playlist dài quá ({len(name)} ký tự), tối đa {MAX_NAME_LENGTH} ký tự."
-        )
-    if not _NAME_PATTERN.fullmatch(name):
-        raise PlaylistFormatError(
-            "Tên playlist chỉ được dùng chữ, số, khoảng trắng, gạch ngang và "
-            "gạch dưới (không emoji, không ký tự đặc biệt)."
         )
     return name
 
@@ -116,7 +142,7 @@ def normalize_entry(raw: str) -> str:
     Ví dụ, cả 4 input dưới đây đều cho ra `m!play Túy Âm`:
         "m!play Túy Âm" / "Túy Âm" / "M!PLAY  Túy   Âm" / "m!p Túy Âm"
     """
-    query = _collapse(_strip_backticks(strip_prefix(raw)))
+    query = _collapse(_sanitize(strip_prefix(raw)))
     if not query:
         raise PlaylistFormatError(
             f"Thiếu tên bài hát — nhập dạng `{MUSIC_PREFIX} Túy Âm` hoặc gõ luôn tên bài."
@@ -140,8 +166,35 @@ def entry_key(content: str) -> str:
 
 
 def split_entries(raw: str) -> list[str]:
-    """Tách input thành danh sách bài thô (chưa chuẩn hoá), bỏ phần tử rỗng."""
-    return [part for part in (p.strip() for p in _SPLIT_PATTERN.split(raw)) if part]
+    """Tách input thành danh sách bài thô (chưa chuẩn hoá), bỏ phần tử rỗng.
+
+    Tách theo dấu | và newline. Bài nào có dấu | trong chính tên nó thì gõ
+    `\\|` để lấy dấu | nguyên văn — nhờ vậy không ký hiệu nào bị chặn hẳn,
+    trong khi vẫn giữ được cách thêm nhiều bài trong 1 lần gọi.
+    """
+    protected = raw.replace(_ESCAPED_PIPE, _PIPE_PLACEHOLDER)
+    parts = (p.strip() for p in _SPLIT_PATTERN.split(protected))
+    return [part.replace(_PIPE_PLACEHOLDER, "|") for part in parts if part]
+
+
+def _escape_fence(line: str) -> str:
+    """Chèn ký tự vô hình vào giữa dãy 3+ backtick để nó không đóng code block.
+
+    Chỉ đụng tới dãy 3 backtick trở lên — 1 hay 2 backtick nằm trong code
+    block là vô hại nên được giữ NGUYÊN VĂN, tức tên bài kiểu "Don`t" vẫn copy
+    ra đúng từng ký tự. Dữ liệu trong DB không bao giờ bị sửa, đây thuần là
+    chuyện hiển thị.
+    """
+    return _FENCE_PATTERN.sub(lambda match: _ZERO_WIDTH.join(match.group()), line)
+
+
+def has_fence(contents: Sequence[str]) -> bool:
+    """Có dòng nào chứa dãy 3+ backtick (tức sẽ bị _escape_fence can thiệp)?
+
+    Caller dùng cái này để biết khi nào cần đính kèm thêm file .txt — file là
+    bản nguyên văn 100%, không qua escape, nên vẫn có đường copy chính xác.
+    """
+    return any(_FENCE_PATTERN.search(line) for line in contents)
 
 
 def render_block(contents: Sequence[str]) -> str:
@@ -151,7 +204,7 @@ def render_block(contents: Sequence[str]) -> str:
     client Discord hiện nút copy sẵn ở góc code block, và thứ người dùng copy
     phải là lệnh nguyên văn — chèn "1." vào là dán xong lệnh sai hết.
     """
-    body = "\n".join(contents)
+    body = "\n".join(_escape_fence(line) for line in contents)
     return f"```\n{body}\n```"
 
 

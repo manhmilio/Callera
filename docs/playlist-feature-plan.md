@@ -79,8 +79,15 @@ liệu). Gọi trong DM → trả lời ephemeral "Lệnh này chỉ dùng đư�
 ### 3.1. `/playlist create ten:<tên>`
 
 - Tạo playlist rỗng thuộc sở hữu của người gọi, trong guild hiện tại.
-- Validate tên: 1–32 ký tự, chỉ chữ (có dấu được) / số / khoảng trắng / `-` / `_`.
-  Chặn ký tự điều khiển, emoji, backtick (backtick làm vỡ code block khi render).
+- Validate tên: 1–64 ký tự, **không chặn bất kỳ ký hiệu nào** — dấu câu,
+  emoji, backtick, `|`, markdown, chữ mọi ngôn ngữ đều hợp lệ (`Lofi 2.0`,
+  `K-Pop & US-UK: tập 1!`, ``a`b`c``, `Nhạc 100% ~*_>#@`). Chỉ còn 2 điều
+  kiện, cả hai đều là độ dài chứ không phải loại ký hiệu: không rỗng và
+  ≤ 64 ký tự. Ký tự điều khiển (newline/tab) được đổi thành khoảng trắng —
+  đây là giữ định dạng "mỗi bài một dòng", không phải chặn ký hiệu.
+  → Hệ quả bắt buộc: tên playlist in ra message content có thể chứa
+  `@everyone`, nên mọi message của cog phải gửi kèm `AllowedMentions.none()`
+  (`escape_markdown` chỉ chặn markdown, KHÔNG chặn mention).
 - Chống trùng: so khớp theo `name_key` = `normalize_text(tên)` (bỏ dấu +
   lowercase, dùng `utils/text.py` đã có sẵn). Nên "Chill Tối" và "chill toi"
   bị coi là CÙNG một playlist → báo "Mày đã có playlist tên này rồi".
@@ -101,6 +108,9 @@ liệu). Gọi trong DM → trả lời ephemeral "Lệnh này chỉ dùng đư�
   cách duy nhất thực tế để nhập nhiều bài một lượt.
   `bai: Túy Âm | Lạc Trôi | m!play Chạy Ngay Đi` → thêm 3 bài.
   Giới hạn 25 bài / lần gọi.
+  Bài nào có dấu `|` trong chính tên nó thì gõ `\|`:
+  `bai: Pressure \| Remix` → 1 bài tên `Pressure | Remix`. Nhờ vậy `|` tuy
+  có nghĩa đặc biệt nhưng vẫn không bị chặn hẳn.
 - **Chống trùng trong cùng playlist:** so theo `content_key` (= `normalize_text`
   của phần query sau prefix). Bài đã có thì bỏ qua, không báo lỗi, chỉ liệt kê
   ở phần "đã có sẵn, bỏ qua" trong phản hồi.
@@ -305,7 +315,7 @@ MAX_PLAYLISTS_PER_USER  = 20     # mỗi người / mỗi server
 MAX_ITEMS_PER_PLAYLIST  = 300
 MAX_ADD_PER_CALL        = 25
 MAX_ENTRY_LENGTH        = 200    # ký tự / 1 dòng m!play
-MAX_NAME_LENGTH         = 32
+MAX_NAME_LENGTH         = 64     # vừa nhãn autocomplete "<tên> (<n> bài)" <= 100
 DEFAULT_PAGE_SIZE       = 20
 PAGE_CHAR_BUDGET        = 1700   # chừa chỗ cho header + fence trong hạn 2000
 VIEW_TIMEOUT            = 300.0  # giống ImageView ở cogs/photo.py
@@ -321,10 +331,15 @@ nâng.
 ## 8. Danh sách edge case phải xử lý
 
 1. Gọi lệnh trong DM → `interaction.guild is None` → chặn sớm, ephemeral.
-2. Tên playlist chứa backtick → **vỡ code block** khi render → chặn ở
-   `validate_name`.
-3. Nội dung bài chứa backtick / dãy ``` → cũng vỡ khối → escape hoặc chặn
-   (chọn: lọc bỏ backtick khi chuẩn hoá entry).
+2. Nội dung bài chứa dãy **3 backtick** → trùng đúng chuỗi đóng code block →
+   **vỡ khối** đang in. Không chặn ở input (DB lưu nguyên văn); xử lý ở tầng
+   hiển thị bằng `_escape_fence()`: chèn zero-width space vào giữa dãy đó.
+   1–2 backtick vô hại nên giữ nguyên văn (tên kiểu ``Don`t`` copy ra đúng
+   từng ký tự). Khi có escape, nút 📋 đính kèm thêm file `.txt` nguyên văn và
+   nói rõ lý do — người dùng không bị copy ra lệnh sai mà không hiểu vì sao.
+3. Tên playlist là `@everyone` / `@here` / `<@&role>` → **ping cả server** mỗi
+   lần ai gõ `/playlist show` → mọi message gửi kèm `allowed_mentions=NO_PING`.
+   Đây là đánh đổi trực tiếp của việc bỏ giới hạn loại ký tự ở tên.
 4. `bai` chỉ có prefix (`m!play` rỗng phía sau) → báo lỗi, không lưu dòng rác.
 5. Playlist rỗng khi `show` → thông báo riêng, không gửi code block trống.
 6. Playlist 300 bài khi `show tat_ca:true` → ~5-6 message + file `.txt`.
@@ -372,7 +387,7 @@ nâng.
 
 ## 10. Kiểm thử
 
-### 10.1. Đã chạy tự động (93 assertion, pass hết)
+### 10.1. Đã chạy tự động (175 assertion, pass hết)
 
 Chạy bằng venv tạm có `discord.py 2.7.1` + `aiosqlite` (máy dev không cài sẵn
 vì bot chạy trong Docker). Script test nằm ở thư mục scratchpad của session,
@@ -382,7 +397,11 @@ không commit vào repo — nội dung phủ:
   (`m!play`, `m!p`, `/play`, thiếu prefix), không bóc nhầm `m!playlist`, không
   bóc nhầm bài tên "Play With Fire", lọc backtick, so khớp bỏ dấu, tách `|` và
   newline, cắt trang theo cả số dòng lẫn ngân sách ký tự (mọi trang ≤ 2000 ký
-  tự, không mất bài), validate tên.
+  tự, không mất bài), validate tên; tên/bài nhận emoji + mọi ký hiệu
+  (`Lofi 2.0`, `AC/DC - Thunderstruck`, `AMEE & RICKY: Anh Nhà Ở Đâu Thế?`,
+  ``a`b`c``, `Nhạc 100% ~*_>#@`), `\|` cho ra dấu `|` nguyên văn trong tên
+  bài, dãy 3 backtick chỉ bị chèn zero-width lúc render còn `render_plain`
+  vẫn nguyên văn, ký tự điều khiển/newline đổi thành khoảng trắng.
 - **Repository trên SQLite thật**: `PRAGMA foreign_keys` bật đúng; chống trùng
   tên theo `name_key`; 2 người/2 guild đặt trùng tên vẫn tạo được; thêm bài
   giữ thứ tự; chống trùng bài cả với DB lẫn trong cùng lần nhập; vượt trần →
@@ -394,6 +413,14 @@ không commit vào repo — nội dung phủ:
   description ≤ 100 ký tự (giới hạn cứng của Discord), View tự bỏ nút điều
   hướng khi chỉ có 1 trang, biên disable `◀ ▶` đúng ở trang đầu/cuối, message
   mỗi trang ≤ 2000 ký tự, header đánh số bài đúng.
+- **Callback từng lệnh** (Interaction giả + DB thật): add 3 bài bằng `|`, báo
+  trùng, 1 dòng lỗi không làm mất các dòng còn lại, `tat_ca` chia nhiều
+  message + kèm `.txt`, người lạ bị chặn lật trang nhưng vẫn copy được,
+  `delete` bấm "Thôi" không xoá / "Xoá luôn" mất sạch cả items, và playlist
+  tên `@everyone` in ra được nhưng message mang `AllowedMentions` tắt cả
+  everyone/users/roles; playlist tên ``a`b`c | #1 ~*_`` tạo được, bài chứa
+  dãy 3 backtick thêm được và `/playlist show` vẫn đúng 2 fence (khối không
+  vỡ) trong khi nút 📋 đính kèm file nguyên văn kèm lời giải thích.
 
 ### 10.2. Còn phải thử tay trên Discord (không test tự động được)
 
@@ -402,7 +429,14 @@ Lệnh mới xuất hiện sau khi `on_ready` chạy `bot.tree.sync()` (đã có
 
 - [ ] `/playlist create ten:Chill tối` → tạo được
 - [ ] `/playlist create ten:chill TOI` → báo trùng (test `name_key`)
-- [ ] `/playlist create ten:` + tên có chứa dấu backtick → bị chặn
+- [ ] `/playlist create ten:Lofi 2.0 🎵 (K-Pop & US-UK)` → tạo được bình thường
+- [ ] `/playlist create ten:` + tên có chứa dấu backtick → tạo được, tên giữ
+      nguyên cả dấu backtick
+- [ ] `/playlist add` một bài có dãy 3 dấu backtick → thêm được, `/playlist
+      show` không bị vỡ khung, nút 📋 kèm file .txt nguyên văn
+- [ ] `/playlist add bai:Pressure \| Remix` → ra 1 bài tên `Pressure | Remix`
+- [ ] Đặt playlist tên `@everyone` rồi `/playlist show` → in ra chữ
+      `@everyone` nhưng **KHÔNG ping** ai
 - [ ] `/playlist add ten:Chill tối bai:Túy Âm` → lưu thành `m!play Túy Âm`
 - [ ] `/playlist add ... bai:m!play Lạc Trôi | Chạy Ngay Đi` → thêm 2 bài
 - [ ] `/playlist add ... bai:tuy am` → báo trùng, bỏ qua (test `content_key`)
@@ -457,7 +491,28 @@ Lệnh mới xuất hiện sau khi `on_ready` chạy `bot.tree.sync()` (đã có
    `tat_ca:true` trên lệnh `/playlist show` thì vẫn gửi công khai, vì đó là
    người dùng chủ động yêu cầu.
 
-3. **KHÔNG thêm biến môi trường `MUSIC_PREFIX`** (mục 5 ghi là "tuỳ chọn").
+3. **Bỏ hoàn toàn mọi giới hạn ký hiệu, cả tên playlist lẫn nội dung bài**
+   (2026-11-26, theo yêu cầu sau khi dùng thử). Diễn biến 2 bước:
+   - Bản đầu dùng whitelist chữ/số/space/`-`/`_` cho tên, hoá ra chặn oan
+     hàng loạt tên hợp lý: `Lofi 2.0`, `Chill: tập 1`, `K-Pop & US-UK`,
+     `Top 10!`, `Nhạc Việt (mới)`, `Chill 🎵` → bỏ whitelist, nâng độ dài
+     32 → 64 ký tự.
+   - Sau đó bỏ luôn việc lọc backtick. Lý do lọc ban đầu là sợ vỡ code
+     block, nhưng vấn đề thật chỉ nằm ở dãy **3** backtick và đúng chỗ phải
+     xử lý là tầng hiển thị (`_escape_fence`), không phải tầng input. Nhờ
+     vậy DB luôn giữ nguyên văn và 1–2 backtick hiển thị/copy chính xác.
+   - `|` vẫn là dấu tách nhiều bài (không có nó thì mất luôn cách thêm nhiều
+     bài một lượt, vì ô nhập slash command không gõ được Enter), nhưng giờ gõ
+     `\|` là lấy được dấu `|` nguyên văn vào tên bài → không ký hiệu nào bị
+     chặn hẳn.
+   - Đi kèm bắt buộc: `allowed_mentions=NO_PING` ở **cả 32 chỗ gửi** của cog
+     (xem mục 8, ca 3).
+   Những gì CÒN LẠI đều không phải giới hạn ký hiệu: độ dài (64 ký tự/tên,
+   200 ký tự/dòng — dòng dài hơn ngân sách trang sẽ làm message vượt 2000 ký
+   tự và Discord TỪ CHỐI gửi), và ký tự điều khiển bị đổi thành khoảng trắng
+   để giữ định dạng mỗi bài một dòng.
+
+4. **KHÔNG thêm biến môi trường `MUSIC_PREFIX`** (mục 5 ghi là "tuỳ chọn").
    Lý do: `utils/playlist_format.py` hiện không import `config`, nhờ vậy nó là
    module thuần và test được bằng REPL/script mà không cần `.env` hay dựng
    bot — đó chính là thứ cho phép chạy 93 assertion ở mục 10.1. Đổi bot nhạc
