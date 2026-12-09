@@ -1,10 +1,15 @@
 """
-GroqCompoundQAService — dịch vụ hỏi đáp dự phòng (fallback) dùng model
-Compound của Groq (`groq/compound`). Model này có web search + code
-execution tích hợp sẵn ngay bên trong, đóng vai trò tương tự Google Search
-Grounding của Gemini, nhưng free tier rộng hơn hẳn (RPM/RPD cao hơn nhiều
-lần so với Gemini Flash free tier — xem QAAggregator để biết cách 2 service
-phối hợp).
+GroqCompoundQAService — dịch vụ hỏi đáp dự phòng (fallback) qua Groq, free
+tier rộng hơn hẳn Gemini Flash (RPM/RPD cao hơn nhiều lần — xem
+QAAggregator để biết cách các service phối hợp).
+
+LỊCH SỬ CẦN BIẾT (08/12/2026): file này ban đầu dùng `groq/compound` vì
+model đó có web search + code execution tích hợp, đóng vai trò tương tự
+Google Search Grounding của Gemini. Model đó giờ KHÔNG CÒN trên account này
+(gọi tới là HTTP 404 "model_not_found"), nên DEFAULT_MODEL đã đổi sang
+`qwen/qwen3.8-27b` — chạy được nhưng KHÔNG có web search. Tên class vẫn giữ
+"Compound" để không phải sửa bot.py và các chỗ import; đọc DEFAULT_MODEL bên
+dưới để biết model thực tế đang dùng.
 
 Dùng khi nào: QAAggregator sẽ tự thử GeminiQAService trước (chất lượng cao
 hơn), nếu Gemini bị rate limit (429) hoặc lỗi thì tự động fallback sang
@@ -18,15 +23,17 @@ Biến môi trường cần có:
     GROQ_API_KEY - lấy miễn phí (không cần thẻ tín dụng) tại
     https://console.groq.com/keys
 
-Lưu ý về free tier (tính đến giữa 2026, CHƯA kiểm chứng 100% cho riêng
-model `groq/compound` — cần tự confirm lại trong Groq Console trước khi
-build phụ thuộc cứng vào con số cụ thể, giống ghi chú đã làm với Gemini
-image models trước đây):
+Lưu ý về free tier (CHƯA kiểm chứng cho riêng model đang dùng — cần tự
+confirm lại trong Groq Console trước khi build phụ thuộc cứng vào con số
+cụ thể):
 - Free tier tổng quát của Groq: khoảng 30 requests/phút, hàng nghìn
   requests/ngày tuỳ model — cao hơn hẳn 10 RPM / 250 RPD của Gemini Flash.
-- Nếu `groq/compound` không khả dụng hoặc đổi tên, thử `groq/compound-mini`
-  (nhẹ hơn, nhanh hơn, ít tốn quota hơn) — chỉ cần đổi DEFAULT_MODEL bên
-  dưới, không cần sửa gì khác.
+
+Khi model lại biến mất lần nữa (đã xảy ra 1 lần, sẽ còn xảy ra): liệt kê
+model thực có bằng `GET https://api.groq.com/openai/v1/models` với cùng API
+key, rồi đổi DEFAULT_MODEL bên dưới. Không cần sửa gì khác.
+LƯU Ý khi gọi endpoint đó để kiểm tra: `urllib` bị Cloudflare chặn 403
+(error code 1010), phải dùng `aiohttp`/curl.
 """
 
 from __future__ import annotations
@@ -37,7 +44,22 @@ from data.personas import DEFAULT_PERSONA, get_persona
 from services.qa_base import QAService, QAServiceError
 
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
-DEFAULT_MODEL = "groq/compound"
+#   CẢNH BÁO ĐÁNH ĐỔI: model này KHÔNG có web search tích hợp, khác hẳn
+# `groq/compound` mà file này được viết ra để dùng. Câu hỏi về tin tức/sự
+# kiện mới sẽ kém chính xác hơn ở tầng fallback này. Chấp nhận vì tính tới
+# 08/12/2026, `groq/compound` đã KHÔNG CÒN TỒN TẠI trên account này —
+# `GET /openai/v1/models` trả về 11 model và không có model compound nào,
+# gọi tới thì nhận HTTP 404 "model_not_found", tức tầng fallback này đang
+# chết hoàn toàn. Có web search mà 404 thì vô dụng hơn là không có web
+# search mà chạy được.
+#
+# Đã thử trực tiếp khi chọn model thay thế:
+#   qwen/qwen3.8-27b    -> OK, trả lời tiếng Việt đúng
+#   openai/gpt-oss-120b -> HTTP 200 nhưng content RỖNG (model reasoning,
+#                          không dùng trực tiếp kiểu này được)
+# Muốn khôi phục web search thì phải chuyển sang cơ chế tool/browser_search
+# của Groq, không phải chỉ đổi tên model ở đây.
+DEFAULT_MODEL = "qwen/qwen3.8-27b"
 MAX_TOKENS = 400
 REQUEST_TIMEOUT_SECONDS = 30
 
