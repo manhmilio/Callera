@@ -22,8 +22,15 @@ from services.groq_qa_service import GroqCompoundQAService
 from services.vyce_qa_service import VyceQAService
 from services.vyce_image_service import VyceImageService
 from services.qa_aggregator import QAAggregator
+from services import dave_fix
 
 logging.basicConfig(level=logging.INFO)
+
+# PHẢI gọi TRƯỚC khi có bất kỳ kết nối voice nào. Không có patch này thì mọi
+# audio bot phát ra đều KHÔNG AI NGHE ĐƯỢC (bot gửi opus thô vào kênh đã bật
+# E2EE), trong khi log vẫn báo phát thành công — xem services/dave_fix.py để
+# biết đầy đủ lý do và khi nào xoá được patch.
+dave_fix.install()
 
 intents = discord.Intents.default()
 # Cần bật "MESSAGE CONTENT INTENT" trong Discord Developer Portal > Bot,
