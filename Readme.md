@@ -32,6 +32,44 @@ người dùng tự đặt không bị mất khi bot restart.
   **gần nhất** bạn vừa nhắn tin. Nếu chưa đặt lời tạm biệt hoặc chưa từng
   nhắn tin ở kênh nào, bot sẽ bỏ qua lặng lẽ.
 
+### Hỏi đáp AI + đọc câu trả lời trong voice (`ask`)
+- Tag bot kèm câu hỏi: `@Callera thủ đô của Nhật Bản là gì?` — bot trả lời
+  bằng embed, nguồn trả lời tự fallback Gemini → Groq → Vyce
+- `/quen_di` — xoá ngữ cảnh hội thoại tạm của bạn với bot
+- **Nếu bạn đang ngồi trong voice channel**, bot sẽ vào kênh đó và **đọc câu
+  trả lời** bằng giọng Chirp 3: HD tiếng Việt (Google Cloud TTS), xong thì tự
+  rời. Câu trả lời text vẫn được gửi như bình thường — voice chỉ là thêm, TTS
+  lỗi hay thiếu quyền Speak thì không ảnh hưởng gì tới phần trả lời text
+- Không ở trong voice thì bot chỉ trả lời text, không tự vào kênh nào
+- **Hai cờ bật/tắt riêng cho từng server**, kết hợp ra 3 kiểu dùng:
+
+  | `voice_answer` | `text_answer` | Hành vi |
+  |---|---|---|
+  | BẬT | BẬT | Vừa gửi chữ vừa đọc (mặc định) |
+  | BẬT | TẮT | **Chỉ vào voice đọc**, không làm bẩn kênh chat |
+  | TẮT | — | Chỉ trả lời bằng chữ |
+
+  ```
+  /toggle_feature ten:text_answer bat:false     # chỉ đọc, khỏi gửi chữ
+  /toggle_feature ten:voice_answer bat:false    # tắt hẳn phần đọc
+  ```
+- Tắt `text_answer` **không** làm bot im lặng được: nếu người hỏi không ở
+  trong voice, hoặc TTS lỗi, hoặc bot thiếu quyền Speak, thì bot **vẫn gửi
+  text** — câu hỏi không bao giờ rơi vào hư không
+- Cần `GOOGLE_CONSOLE_TTS_API_KEY` trong `.env`; để trống thì tính năng đọc
+  tự tắt. Đổi giọng bằng `TTS_VOICE_NAME` (có 30 giọng `vi-VN-Chirp3-HD-*`),
+  đổi tốc độ bằng `TTS_SPEAKING_RATE`
+- Bản đọc được cắt còn ~700 ký tự và bỏ hết markdown/emoji/link trước khi
+  đọc (xem `utils/tts_text.py`) — câu trả lời dài sẽ bị đọc gọn lại
+
+> **Lưu ý quan trọng:** bot chỉ **nói**, không **nghe**. Chiều nhận audio từ
+> member thì Discord không hỗ trợ chính thức và hiện không dùng được.
+>
+> Phần nói được là nhờ `services/dave_fix.py` — vá một lỗ hổng DAVE (E2EE) của
+> `discord.py` 2.7.1. **Không có patch đó thì bot phát audio mà KHÔNG AI NGHE
+> ĐƯỢC, trong khi log vẫn báo phát thành công.** Đừng xoá file đó mà chưa đọc
+> `docs/voice-dave-findings.md`.
+
 ### Playlist nhạc (`playlist`)
 
 Server đã có bot phát nhạc riêng (prefix `m!`); Callera chỉ làm **sổ ghi chép
@@ -81,7 +119,10 @@ discord-image-bot/
 │   ├── unsplash.py
 │   ├── pexels.py
 │   ├── pixabay.py
-│   └── aggregator.py
+│   ├── aggregator.py
+│   ├── tts_service.py        # Google Cloud TTS (Chirp 3: HD) — text -> mp3
+│   ├── voice_player.py       # Phát audio vào voice, DÙNG CHUNG cho mọi cog
+│   └── dave_fix.py           # Vá DAVE/E2EE của discord.py — THIẾU LÀ KHÔNG AI NGHE ĐƯỢC
 │
 ├── db/                      # Lớp dữ liệu SQLite (farewell, playlist, config)
 │   ├── connection.py         # init_db() — mở kết nối, tạo bảng nếu chưa có
@@ -93,6 +134,7 @@ discord-image-bot/
 │   ├── image_processing.py    # download_image_bytes(), blur_image_bytes()
 │   ├── embeds.py               # build_image_embed()
 │   ├── playlist_format.py      # chuẩn hoá "m!play ...", cắt trang, render khối copy
+│   ├── tts_text.py             # bỏ markdown/emoji/link + cắt ngắn để TTS đọc
 │   └── last_channel_tracker.py # theo dõi kênh chat gần nhất mỗi user (RAM)
 │
 └── cogs/                    # Mỗi tính năng = 1 file
@@ -125,6 +167,9 @@ Copy `.env.example` thành `.env` rồi điền giá trị thật:
 | `PEXELS_API_KEY` | Không* | Free 200/giờ, 20.000/tháng |
 | `PIXABAY_API_KEY` | Không* | Free, không giới hạn request |
 | `SQLITE_DB_PATH` | Không | Mặc định `data/bot.sqlite3`, dùng cho module farewell |
+| `GOOGLE_CONSOLE_TTS_API_KEY` | Không | Để bot **đọc** câu trả lời trong voice. Key **Google Cloud** (phải bật Cloud Text-to-Speech API cho project) — khác `GEMINI_API_KEY` là key AI Studio. Để trống thì bot chỉ trả lời text |
+| `TTS_VOICE_NAME` | Không | Mặc định `vi-VN-Chirp3-HD-Achernar`. Có 30 giọng `vi-VN-Chirp3-HD-*`, liệt kê bằng `GET https://texttospeech.googleapis.com/v1/voices?languageCode=vi-VN&key=...` |
+| `TTS_SPEAKING_RATE` | Không | Mặc định `1.0`. Chirp 3: HD **không** nhận `pitch` (API trả 400), chỉ đổi được tốc độ |
 
 *Cần ít nhất 1 trong 3 API key ảnh, không bắt buộc phải có đủ cả 3.
 
@@ -136,7 +181,8 @@ Copy `.env.example` thành `.env` rồi điền giá trị thật:
    `/guess_location` và `/blur_guess` không đọc được nội dung tin nhắn đoán)
 4. Vào tab **OAuth2 > URL Generator**, chọn scope `bot` + `applications.commands`,
    permissions tối thiểu: `Send Messages`, `Read Message History`,
-   `Add Reactions`, `Embed Links`, `Attach Files`
+   `Add Reactions`, `Embed Links`, `Attach Files`; thêm `Connect` + `Speak`
+   nếu muốn bot đọc câu trả lời trong voice và nhắc học tập bằng audio
 5. Dùng URL sinh ra để mời bot vào server
 
 ## Chạy local (không qua Docker)

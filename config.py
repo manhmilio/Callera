@@ -41,6 +41,25 @@ GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 # Gemini/Groq có free tier). Lấy key tại https://vyceai.com.
 VYCE_API_KEY = os.getenv("VYCE_API_KEY")
 
+# Dùng cho services/tts_service.py — để bot ĐỌC câu trả lời của /ask trong
+# voice channel, bằng giọng Chirp 3: HD tiếng Việt của Google Cloud
+# Text-to-Speech.
+#
+# Đây là key GOOGLE CLOUD (console.cloud.google.com, phải bật Cloud
+# Text-to-Speech API cho project), KHÁC hẳn GEMINI_API_KEY ở trên là key của
+# AI Studio — hai cái không dùng lẫn cho nhau được. Để trống thì AskCog vẫn
+# trả lời text bình thường, chỉ không đọc trong voice.
+GOOGLE_CONSOLE_TTS_API_KEY = os.getenv("GOOGLE_CONSOLE_TTS_API_KEY")
+
+# Giọng đọc mặc định. Chirp 3: HD có 30 giọng vi-VN (Achernar, Aoede, Kore,
+# Puck, Zephyr...); đổi tên giọng ở đây là đổi giọng cho cả bot.
+# Lưu ý (đã thử trực tiếp với API): Chirp 3: HD KHÔNG nhận tham số `pitch`
+# — truyền vào là 400 "This voice does not support pitch parameters at this
+# time.". `speakingRate` thì dùng được bình thường.
+TTS_VOICE_NAME = os.getenv("TTS_VOICE_NAME", "vi-VN-Chirp3-HD-Achernar")
+TTS_LANGUAGE_CODE = os.getenv("TTS_LANGUAGE_CODE", "vi-VN")
+TTS_SPEAKING_RATE = float(os.getenv("TTS_SPEAKING_RATE", "1.0"))
+
 # Đường dẫn file SQLite dùng cho module farewell (db/connection.py).
 # Mặc định nằm trong thư mục data/ — thư mục này được mount qua Docker volume
 # (xem docker-compose.yml) để không mất dữ liệu khi container rebuild/xoá.

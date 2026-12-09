@@ -22,6 +22,8 @@ from services.groq_qa_service import GroqCompoundQAService
 from services.vyce_qa_service import VyceQAService
 from services.vyce_image_service import VyceImageService
 from services.qa_aggregator import QAAggregator
+from services.tts_service import GoogleTTSService
+from services.voice_player import GuildVoicePlayer
 from services import dave_fix
 
 logging.basicConfig(level=logging.INFO)
@@ -88,6 +90,22 @@ bot.qa_service = QAAggregator(
 # cái này SINH ảnh mới và tốn credit mỗi lần gọi — trộn chung là có ngày
 # cháy ví vì 1 cú bấm nhầm. Dùng chung VYCE_API_KEY với VyceQAService.
 bot.image_generator = VyceImageService(config.VYCE_API_KEY)
+
+# Đọc câu trả lời của /ask trong voice channel (Google Cloud TTS, giọng
+# Chirp 3: HD tiếng Việt). Không có GOOGLE_CONSOLE_TTS_API_KEY thì AskCog tự
+# bỏ phần đọc, vẫn trả lời text bình thường.
+bot.tts_service = GoogleTTSService(
+    config.GOOGLE_CONSOLE_TTS_API_KEY,
+    voice_name=config.TTS_VOICE_NAME,
+    language_code=config.TTS_LANGUAGE_CODE,
+    speaking_rate=config.TTS_SPEAKING_RATE,
+)
+
+# BẮT BUỘC dùng chung cho mọi cog có phát audio (hiện là cogs/ask.py và
+# cogs/study_reminder.py). Discord chỉ cho 1 VoiceClient mỗi guild, nên nếu
+# mỗi cog tự gọi channel.connect()/disconnect() thì chúng sẽ ngắt nhau giữa
+# lúc đang phát — xem docstring services/voice_player.py.
+bot.voice_player = GuildVoicePlayer()
 
 # Danh sách cogs cần load — thêm tính năng mới = thêm 1 dòng ở đây.
 # Lưu ý: "cogs.personality" load TRƯỚC "cogs.ask" (không bắt buộc về mặt kỹ

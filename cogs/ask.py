@@ -30,9 +30,13 @@ from discord import app_commands
 from discord.ext import commands
 
 from data.personas import DEFAULT_PERSONA, get_persona
+from db import feature_config_repository
 from services.qa_aggregator import QAAggregator
+from services.tts_service import TTSServiceError
+from services.voice_player import VoicePlayerError
 from utils.qa_memory import QaMemory
 from utils.qa_ratelimit import QaRateLimiter
+from utils.tts_text import to_speech_text
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +45,21 @@ USER_COOLDOWN_SECONDS = 10.0
 CACHE_TTL_SECONDS = 600.0
 MEMORY_MAX_TURNS = 5  # nhớ tối đa 5 lượt hỏi-đáp gần nhất mỗi user
 MEMORY_TTL_SECONDS = 900.0  # tự quên nếu 15 phút không hỏi tiếp
+
+# Tên feature trong bảng feature_config, bật/tắt bằng /toggle_feature.
+# Mặc định của repository là BẬT khi guild chưa cấu hình gì
+# (feature_config_repository.DEFAULT_ENABLED) — nhưng tính năng này chỉ kích
+# hoạt khi người hỏi ĐANG ngồi trong voice, nên không làm ồn server nào
+# không dùng voice.
+VOICE_FEATURE_NAME = "voice_answer"
+
+# Có gửi câu trả lời vào kênh chat nữa không. TẮT = chỉ vào voice đọc, khỏi
+# làm bẩn kênh chat. Mặc định BẬT.
+#
+# Lưu ý: TẮT cờ này KHÔNG có nghĩa là bot được phép im lặng. Khi không đọc
+# được (người hỏi không ở trong voice, TTS lỗi, thiếu quyền Speak) thì vẫn
+# gửi text — xem bảng hành vi trong _deliver().
+TEXT_FEATURE_NAME = "text_answer"
 
 
 class AskCog(commands.Cog):
@@ -104,7 +123,7 @@ class AskCog(commands.Cog):
             # Vẫn ghi vào memory của user để các câu hỏi nối tiếp sau đó
             # (dù câu này trả lời từ cache chung) vẫn có ngữ cảnh đúng.
             self.memory.add_turn(message.author.id, question, answer)
-            await message.reply(embed=self._build_embed(answer, cached=True))
+            await self._deliver(message, answer, cached=True)
             return
 
         self.rate_limiter.mark_asked(message.author.id)
@@ -131,7 +150,7 @@ class AskCog(commands.Cog):
         # không còn hiển thị nguồn tham khảo nữa.
         self.rate_limiter.set_cached(cache_key, answer, [])
         self.memory.add_turn(message.author.id, question, answer)
-        await message.reply(embed=self._build_embed(answer))
+        await self._deliver(message, answer)
 
     @app_commands.command(
         name="quen_di",
@@ -144,6 +163,111 @@ class AskCog(commands.Cog):
         else:
             message = "Có gì đâu mà quên, tao có nhớ gì mày đâu."
         await interaction.response.send_message(message, ephemeral=True)
+
+    async def _feature_on(self, guild_id: int, name: str) -> bool:
+        return await feature_config_repository.is_feature_enabled(
+            self.bot.db, guild_id, name
+        )
+
+    def _voice_target(self, message: discord.Message):
+        """Kênh voice sẽ đọc câu trả lời, hoặc None nếu không đọc được.
+
+        Chỉ kiểm những điều kiện biết được NGAY, chưa gọi TTS. Cần biết trước
+        khi gửi text, vì nếu người dùng tắt `text_answer` thì phải chắc là
+        còn đường voice đã, không thì câu hỏi biến mất không dấu vết.
+        """
+        if message.guild is None:
+            return None
+
+        # message.author là Member khi ở trong guild, nên luôn có .voice.
+        voice_state = message.author.voice
+        if voice_state is None or voice_state.channel is None:
+            return None
+
+        tts_service = getattr(self.bot, "tts_service", None)
+        voice_player = getattr(self.bot, "voice_player", None)
+        if tts_service is None or voice_player is None:
+            return None
+        if not tts_service.is_configured():
+            return None
+
+        channel = voice_state.channel
+        if not voice_player.can_play_in(channel):
+            logger.info(
+                "[ask] Bỏ qua đọc voice: thiếu quyền Connect/Speak ở kênh %s",
+                channel.name,
+            )
+            return None
+        return channel
+
+    async def _speak(self, channel, answer: str) -> bool:
+        """Đọc `answer` trong `channel`. Trả True nếu đọc được.
+
+        Giá trị trả về là thứ quyết định có cần gửi text dự phòng hay không,
+        nên KHÔNG được nuốt lỗi một cách im lặng ở đây.
+
+        Hàm này CHỜ tới khi đọc xong. Không sao: mỗi on_message là một task
+        riêng, và GuildVoicePlayer đã xếp hàng theo guild nên hai người hỏi
+        cùng lúc sẽ được đọc lần lượt chứ không chồng tiếng.
+        """
+        # Bỏ markdown/emoji/link và cắt ngắn — xem utils/tts_text.py.
+        # Trả "" khi câu trả lời chỉ gồm code block, lúc đó không có gì để đọc.
+        spoken = to_speech_text(answer)
+        if not spoken:
+            logger.info("[ask] Câu trả lời không còn gì đọc được sau khi lọc markdown.")
+            return False
+
+        try:
+            audio = await self.bot.tts_service.synthesize(spoken)
+            await self.bot.voice_player.play(channel, audio)
+            return True
+        except (TTSServiceError, VoicePlayerError) as exc:
+            logger.warning("[ask] Không đọc được câu trả lời trong voice: %s", exc)
+        except Exception:
+            logger.exception("[ask] Lỗi không lường trước khi đọc câu trả lời trong voice")
+        return False
+
+    async def _deliver(
+        self, message: discord.Message, answer: str, *, cached: bool = False
+    ) -> None:
+        """Gửi câu trả lời theo đúng 2 cờ `text_answer` / `voice_answer`.
+
+        Bảng hành vi:
+          text ON,  voice được   -> gửi text VÀ đọc  (mặc định)
+          text ON,  voice không  -> chỉ gửi text
+          text OFF, voice được   -> CHỈ đọc, không làm bẩn kênh chat
+          text OFF, voice không  -> VẪN gửi text
+
+        Ô cuối là chủ ý, không phải bỏ sót: `text_answer=False` nghĩa là
+        "khỏi gửi text khi đã nói rồi", chứ không phải "được phép im lặng".
+        Người hỏi không ở trong voice, hoặc TTS chết, thì vẫn phải nhận được
+        câu trả lời.
+        """
+        voice_channel = self._voice_target(message)
+        if voice_channel is not None and not await self._feature_on(
+            message.guild.id, VOICE_FEATURE_NAME
+        ):
+            voice_channel = None
+
+        want_text = True
+        if message.guild is not None:
+            want_text = await self._feature_on(message.guild.id, TEXT_FEATURE_NAME)
+
+        # Gửi text TRƯỚC khi đọc: đọc mất cả chục giây, để người hỏi phải chờ
+        # hết mới thấy chữ là tệ.
+        text_sent = want_text or voice_channel is None
+        if text_sent:
+            await message.reply(embed=self._build_embed(answer, cached=cached))
+
+        if voice_channel is None:
+            return
+
+        spoke = await self._speak(voice_channel, answer)
+        if not spoke and not text_sent:
+            logger.warning(
+                "[ask] Đọc voice thất bại mà text_answer đang TẮT -> gửi text dự phòng."
+            )
+            await message.reply(embed=self._build_embed(answer, cached=cached))
 
     def _extract_question(self, message: discord.Message) -> str:
         """Bỏ phần tag @bot khỏi nội dung tin nhắn, trả về câu hỏi thuần."""

@@ -2,10 +2,19 @@
 cogs/feature_toggle.py
 
 Slash command chung để admin bật/tắt các tính năng tự động của bot theo
-từng server: lời tạm biệt (farewell) và nhắc nhở học tập (study_reminder).
+từng server: lời tạm biệt (farewell), nhắc nhở học tập (study_reminder),
+đọc câu trả lời trong voice (voice_answer) và gửi câu trả lời vào kênh chat
+(text_answer).
 
 Dùng chung 1 lệnh /toggle_feature thay vì tách riêng từng lệnh cho mỗi
 tính năng, theo yêu cầu đã chốt.
+
+`voice_answer` + `text_answer` phối hợp với nhau để ra 3 kiểu dùng:
+    cả hai BẬT            -> vừa gửi chữ vừa đọc (mặc định)
+    voice BẬT, text TẮT   -> chỉ vào voice đọc, không làm bẩn kênh chat
+    voice TẮT             -> chỉ trả lời bằng chữ như trước khi có tính năng
+Thêm cờ mới = thêm 1 dòng vào FEATURE_CHOICES và FEATURE_DISPLAY_NAMES;
+không cần sửa gì trong db/feature_config_repository.py.
 """
 
 import discord
@@ -17,11 +26,39 @@ from db import feature_config_repository
 FEATURE_CHOICES = [
     app_commands.Choice(name="Lời tạm biệt khi rời voice (farewell)", value="farewell"),
     app_commands.Choice(name="Nhắc nhở học tập (study_reminder)", value="study_reminder"),
+    app_commands.Choice(
+        name="Đọc câu trả lời trong voice (voice_answer)", value="voice_answer"
+    ),
+    app_commands.Choice(
+        name="Gửi câu trả lời vào kênh chat (text_answer)", value="text_answer"
+    ),
 ]
 
 FEATURE_DISPLAY_NAMES = {
     "farewell": "Lời tạm biệt khi rời voice",
     "study_reminder": "Nhắc nhở học tập",
+    "voice_answer": "Đọc câu trả lời trong voice",
+    "text_answer": "Gửi câu trả lời vào kênh chat",
+}
+
+# Giải thích thêm sau khi bật/tắt, cho những cờ mà hệ quả không hiển nhiên.
+FEATURE_HINTS = {
+    "text_answer": {
+        False: (
+            "Từ giờ khi có người hỏi mà họ **đang ở trong voice**, bot chỉ vào "
+            "đọc chứ không gửi chữ vào kênh chat nữa.\n"
+            "Nếu người hỏi **không** ở trong voice (hoặc bot đọc không được) "
+            "thì bot **vẫn gửi text** — để câu hỏi không bị rơi vào im lặng."
+        ),
+        True: "Bot sẽ gửi câu trả lời vào kênh chat như bình thường.",
+    },
+    "voice_answer": {
+        True: (
+            "Khi người hỏi đang ở trong voice, bot sẽ vào kênh đó đọc câu trả "
+            "lời rồi tự rời. Cần bot có quyền Connect + Speak."
+        ),
+        False: "Bot sẽ không vào voice đọc nữa, chỉ trả lời bằng chữ.",
+    },
 }
 
 
@@ -54,10 +91,13 @@ class FeatureToggleCog(commands.Cog):
 
         trang_thai = "BẬT ✅" if bat else "TẮT ❌"
         display_name = FEATURE_DISPLAY_NAMES.get(ten.value, ten.value)
-        await interaction.response.send_message(
-            f"Đã {trang_thai} tính năng **{display_name}** cho server này.",
-            ephemeral=True,
-        )
+        noi_dung = f"Đã {trang_thai} tính năng **{display_name}** cho server này."
+
+        hint = FEATURE_HINTS.get(ten.value, {}).get(bat)
+        if hint:
+            noi_dung += f"\n\n{hint}"
+
+        await interaction.response.send_message(noi_dung, ephemeral=True)
 
     @toggle_feature.error
     async def _admin_only_error(

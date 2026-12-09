@@ -172,22 +172,29 @@ class StudyReminderCog(commands.Cog):
             return
 
         channel = member.voice.channel
-        voice_client = None
-        try:
-            voice_client = await channel.connect()
-            voice_client.play(discord.FFmpegPCMAudio(audio_path))
 
-            while voice_client.is_playing():
-                await discord.utils.sleep_until(
-                    discord.utils.utcnow() + timedelta(seconds=1)
-                )
+        # Đi qua GuildVoicePlayer dùng chung thay vì tự connect/disconnect.
+        # Trước đây cog này tự gọi channel.connect() rồi disconnect() trong
+        # finally — từ khi cogs/ask.py cũng đọc câu trả lời trong voice thì
+        # cách đó làm hai bên ngắt nhau giữa lúc đang phát (Discord chỉ cho 1
+        # VoiceClient mỗi guild). Xem services/voice_player.py.
+        voice_player = getattr(self.bot, "voice_player", None)
+        if voice_player is None:
+            logger.error(
+                "[study_reminder] Chưa có bot.voice_player (bot.py chưa gán?) "
+                "-> fallback sang nhắc bằng text."
+            )
+            await self._remind_via_text(member)
+            return
+
+        try:
+            with open(audio_path, "rb") as audio_file:
+                audio = audio_file.read()
+            await voice_player.play(channel, audio)
         except Exception:
             logger.exception(
                 f"[study_reminder] Lỗi khi phát audio nhắc nhở trong voice cho {member}"
             )
-        finally:
-            if voice_client and voice_client.is_connected():
-                await voice_client.disconnect()
 
     async def _remind_via_text(self, member: discord.Member):
         config = await get_config(self.bot.db)
