@@ -7,7 +7,7 @@ bot, theo cùng một nguyên nhân gốc.
 | Chiều | Trạng thái | Ghi chú |
 |---|---|---|
 | **Bot NÓI** (phát audio) | ✅ **Đã sửa** | Cần `services/dave_fix.py`. Không có patch đó thì không ai nghe được |
-| **Bot NGHE** (nhận audio member) | ❌ Không dùng được | Mất ~42% frame, không khuyến nghị làm tính năng |
+| **Bot NGHE** (nhận audio member) | ✅ **Đã sửa (09/12)** | Cần `services/voice_recv_fix.py`. Đo thật: decrypt 94.9% ok, undecodable **0%** (trước: 42%), lời nói phiên âm lại được rõ ràng |
 
 Nguyên nhân gốc chung: **session DAVE không bao giờ đạt trạng thái ready**, vì
 discord.py xử lý MLS transition ở tầng connection mà không signal xuống
@@ -134,7 +134,11 @@ hình dạng, nên nâng cấp thư viện không làm bot vỡ.
 
 ---
 
-## Phần 2 — Bot NGHE: không dùng được
+## Phần 2 — Bot NGHE: ĐÃ SỬA ĐƯỢC (09/12/2026)
+
+> Phần dưới đây giữ nguyên bản điều tra 08/12 kết luận "không dùng được", để
+> thấy đúng cái gì đã thay đổi. **Kết luận đó nay đã bị bác bỏ** bằng đo thật
+> — xem mục "Đã sửa thế nào" ở cuối Phần 2.
 
 ### Lập trường của Discord
 Discord **chưa bao giờ** document voice receive. Issue "document receiving" mở
@@ -175,3 +179,55 @@ có packet loss thật nên có thể trộn hai nguyên nhân.
    tra model — dùng `aiohttp` hoặc curl.
 4. Giờ đã có `services/dave_fix.py` làm session ready, **đáng thử lại chiều
    nhận** — điều kiện chặn trước đây đã được dỡ.
+
+### Đã sửa thế nào (09/12/2026)
+
+Đọc source `discord-ext-voice-recv` 0.5.2a179: grep cả package **không có một
+chữ `dave` nào**. Nó chỉ giải mã lớp vận chuyển (`PacketDecryptor.decrypt_rtp`)
+rồi đưa thẳng payload cho opus decoder — trong kênh E2EE payload đó vẫn còn mã
+hoá, nên 42% `undecodable` ở trên là hệ quả tất yếu, không phải packet loss.
+
+Thiếu đúng một bước, và `davey` có sẵn:
+
+```
+DaveSession.decrypt(user_id, davey.MediaType.audio, data) -> bytes
+```
+
+`services/voice_recv_fix.py` chèn bước đó vào, cộng hai thứ dễ bỏ sót: cắt
+padding RTP trước khi giải mã, và đồng bộ lại `secret_key` khi transport
+decrypt fail liên tục. Kèm `stats()` để đo được `ok/fail/bypass/undecodable`.
+
+### Số liệu đo thật (30s, kênh có 3 người nói tự nhiên)
+
+| | 08/12 (trước patch) | 09/12 (sau patch) |
+|---|---|---|
+| `e2ee` (decrypt có chạy?) | **False** | **True** |
+| `bypass` | 917 (100%) | **0** |
+| `ok` / `fail` | 0 / 0 | **1807 (94.9%)** / 97 (5.1%) |
+| `undecodable` (opus corrupt) | 383 (**42%**) | **0 (0.0%)** |
+| `padded` (cắt padding RTP) | — | 17 |
+| Nghe lại file ghi | rè, không ra chữ | **phiên âm lại được rõ ràng** |
+
+Kiểm chứng khách quan thay cho "nghe bằng tai": đưa `recv_mix.wav` cho
+`gemini-2.5-flash` phiên âm, ra câu tiếng Việt mạch lạc (nhận ra cả câu thơ
+"Sóng bắt đầu từ gió, gió bắt đầu từ đâu"). Audio rác thì không thể ra như vậy.
+
+Hai chỗ **chưa truy đến cùng**, ghi lại để khỏi tưởng là đã xong hẳn:
+
+1. **`fail` 5.1%** (97 frame ≈ 2 giây). Chưa xác định được là dồn ở đầu lúc mới
+   join (nhóm MLS đang ở epoch 33, rất nhiều lần chuyển epoch trước đó) hay
+   rải đều cả buổi. Frame fail được thay bằng 20ms im lặng nên không làm rè,
+   chỉ mất một chút tiếng. Muốn biết thì thêm dấu thời gian vào bộ đếm
+   `_STATS` của `services/voice_recv_fix.py`.
+2. **`biên độ đỉnh = 32768`** tức có clipping. Có thể do chính người nói to,
+   có thể do trộn nhiều người ở `SpeakerMixer`. `audioop.add` đã chặn biên nên
+   không lộn dấu, nhưng nếu nghe thấy rè lúc nhiều người nói cùng lúc thì chỗ
+   cần sửa là hạ hệ số trộn trong `services/live_audio.py`.
+
+### Bẫy trong CHÍNH script đo (đã sửa)
+
+Bản đầu của `spike_voice_recv.py` đòi "frame có tiếng > 90%" — ngưỡng lấy từ
+kịch bản MỘT người nói liên tục. Kênh thật 3 người ra 54.3% (ai cũng có khoảng
+lặng giữa câu) nên script in **KHÔNG ĐẠT** dù audio hoàn toàn nghe được. Điều
+cần đo là *giải mã có chạy và có thành công không*, không phải người trong
+kênh nói nhiều hay ít. Ngưỡng đã được sửa lại thành bảng checklist.

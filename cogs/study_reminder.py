@@ -36,6 +36,7 @@ from discord.ext import commands, tasks
 
 from db.study_reminder_repository import get_config, set_reminder_channel, set_audio_path
 from db import feature_config_repository
+from services.voice_player import VoiceBusyError
 from utils.playtime_tracker import (
     active_sessions,
     start_or_resume_session,
@@ -191,10 +192,17 @@ class StudyReminderCog(commands.Cog):
             with open(audio_path, "rb") as audio_file:
                 audio = audio_file.read()
             await voice_player.play(channel, audio)
+        except VoiceBusyError as exc:
+            # Guild đang có buổi trò chuyện voice (cogs/live_chat.py) chiếm
+            # kênh. Không phải lỗi, và KHÔNG được bỏ qua lượt nhắc: nhắc bằng
+            # text, nếu không thì người đang chơi game mất luôn lời nhắc.
+            logger.info("[study_reminder] %s -> nhắc bằng text.", exc)
+            await self._remind_via_text(member)
         except Exception:
             logger.exception(
                 f"[study_reminder] Lỗi khi phát audio nhắc nhở trong voice cho {member}"
             )
+            await self._remind_via_text(member)
 
     async def _remind_via_text(self, member: discord.Member):
         config = await get_config(self.bot.db)

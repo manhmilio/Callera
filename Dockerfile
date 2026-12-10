@@ -1,3 +1,8 @@
+# ĐỪNG nâng lên 3.13+ mà chưa đọc dòng này: `audioop` bị XOÁ khỏi stdlib từ
+# Python 3.13 (PEP 594), và services/live_audio.py dùng nó để resample
+# 48k/16k/24k + trộn nhiều người nói cho tính năng trò chuyện voice. Nâng lên
+# thì phải thêm `audioop-lts` vào requirements.txt, nếu không cogs/live_chat.py
+# chết ngay lúc import.
 FROM python:3.12-slim
 
 WORKDIR /app

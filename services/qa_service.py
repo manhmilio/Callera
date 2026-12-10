@@ -49,12 +49,28 @@ class GeminiQAService(QAService):
 
     name = "Gemini"
 
-    def __init__(self, api_key: str | None, model_name: str = "gemini-2.5-flash"):
+    def __init__(
+        self,
+        api_key: str | None,
+        # Mặc định chỉ dùng khi gọi trực tiếp service này để test — bot.py
+        # luôn truyền config.GEMINI_MODEL xuống. LƯU Ý (đo 2026-12-11): key AI
+        # Studio mới tạo gọi `gemini-2.5-flash` bị 404 "no longer available to
+        # new users", nên mặc định ở đây là model 3.5.
+        model_name: str = "gemini-3.5-flash",
+        label: str | None = None,
+    ):
         # Không raise nếu thiếu key nữa (khác bản trước) — để QAAggregator có
         # thể tự construct service này ngay cả khi chưa cấu hình, rồi tự bỏ
         # qua qua is_configured(), giống cách ImageService xử lý key rỗng.
         self.api_key = api_key
         self.model_name = model_name
+        # `label`: tên hiển thị riêng cho instance này. Cần vì bot.py dựng
+        # NHIỀU GeminiQAService (mỗi key AI Studio một cái, xem
+        # config.GEMINI_API_KEYS) — để trùng tên "Gemini" hết thì log fallback
+        # và dòng "nguồn đang bật" lúc on_ready không cho biết đang dùng key
+        # thứ mấy.
+        if label:
+            self.name = label
         self.client = genai.Client(api_key=api_key) if api_key else None
         self._grounding_tool = types.Tool(google_search=types.GoogleSearch())
 

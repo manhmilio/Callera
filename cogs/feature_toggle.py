@@ -32,6 +32,9 @@ FEATURE_CHOICES = [
     app_commands.Choice(
         name="Gửi câu trả lời vào kênh chat (text_answer)", value="text_answer"
     ),
+    app_commands.Choice(
+        name="Trò chuyện voice 2 chiều (live_voice_chat)", value="live_voice_chat"
+    ),
 ]
 
 FEATURE_DISPLAY_NAMES = {
@@ -39,6 +42,7 @@ FEATURE_DISPLAY_NAMES = {
     "study_reminder": "Nhắc nhở học tập",
     "voice_answer": "Đọc câu trả lời trong voice",
     "text_answer": "Gửi câu trả lời vào kênh chat",
+    "live_voice_chat": "Trò chuyện voice 2 chiều",
 }
 
 # Giải thích thêm sau khi bật/tắt, cho những cờ mà hệ quả không hiển nhiên.
@@ -58,6 +62,16 @@ FEATURE_HINTS = {
             "lời rồi tự rời. Cần bot có quyền Connect + Speak."
         ),
         False: "Bot sẽ không vào voice đọc nữa, chỉ trả lời bằng chữ.",
+    },
+    "live_voice_chat": {
+        True: (
+            "Thành viên đang ở trong voice có thể gõ `/live join` để bot vào "
+            "kênh và **trò chuyện bằng giọng nói**.\n"
+            "Lưu ý: trong buổi đó, giọng nói của người trong kênh được gửi tới "
+            "Gemini để bot nghe và trả lời (bot không ghi âm, không lưu lại). "
+            "Ai trong kênh cũng dừng được bằng `/live leave`."
+        ),
+        False: "Lệnh `/live join` sẽ bị từ chối ở server này.",
     },
 }
 

@@ -23,8 +23,9 @@ from services.vyce_qa_service import VyceQAService
 from services.vyce_image_service import VyceImageService
 from services.qa_aggregator import QAAggregator
 from services.tts_service import GoogleTTSService
+from services.live_voice_service import GeminiLiveService
 from services.voice_player import GuildVoicePlayer
-from services import dave_fix
+from services import dave_fix, voice_recv_fix
 
 logging.basicConfig(level=logging.INFO)
 
@@ -33,6 +34,12 @@ logging.basicConfig(level=logging.INFO)
 # E2EE), trong khi log vẫn báo phát thành công — xem services/dave_fix.py để
 # biết đầy đủ lý do và khi nào xoá được patch.
 dave_fix.install()
+
+# Chiều NGHE: discord-ext-voice-recv không biết DAVE tồn tại, nên trong kênh
+# E2EE nó đưa payload còn mã hoá cho bộ decode opus -> frame rác. Patch này
+# chèn bước giải mã DAVE vào giữa. Không có nó thì cogs/live_chat.py nghe
+# được 0 chữ. PHẢI gọi SAU dave_fix.install() (cần session ready mới decrypt).
+voice_recv_fix.install()
 
 intents = discord.Intents.default()
 # Cần bật "MESSAGE CONTENT INTENT" trong Discord Developer Portal > Bot,
@@ -76,9 +83,26 @@ bot.image_aggregator = ImageAggregator(
 # Chỉ cần cấu hình tối thiểu 1 trong 3 API key là tính năng hỏi đáp vẫn chạy
 # được (không bắt buộc đủ cả 3) — AskCog.setup() tự kiểm tra qua
 # qa_service.is_configured().
+#
+# Bước 1 không phải MỘT service mà là MỘT CHUỖI: mỗi key AI Studio trong
+# config.GEMINI_API_KEYS (key chính + GEMINI_FALLBACK_1..4) thành một
+# GeminiQAService riêng, xếp liền nhau. Nghĩa là key chính hết quota thì vắt
+# tiếp key dự phòng — chỉ khi CẢ các key Gemini đều chết mới xuống Groq, vì
+# Gemini vẫn là nguồn chất lượng cao nhất và có Google Search Grounding.
+_gemini_qa_services = [
+    GeminiQAService(
+        key,
+        model_name=config.GEMINI_MODEL,
+        label="Gemini" if index == 0 else f"Gemini (key dự phòng {index})",
+    )
+    for index, key in enumerate(config.GEMINI_API_KEYS)
+]
+
 bot.qa_service = QAAggregator(
     services=[
-        GeminiQAService(config.GEMINI_API_KEY),
+        # Không có key Gemini nào thì danh sách này rỗng — aggregator vẫn
+        # chạy bình thường bằng Groq/Vyce.
+        *_gemini_qa_services,
         GroqCompoundQAService(config.GROQ_API_KEY),
         VyceQAService(config.VYCE_API_KEY),
     ]
@@ -99,6 +123,20 @@ bot.tts_service = GoogleTTSService(
     voice_name=config.TTS_VOICE_NAME,
     language_code=config.TTS_LANGUAGE_CODE,
     speaking_rate=config.TTS_SPEAKING_RATE,
+)
+
+# Trò chuyện voice 2 chiều (cogs/live_chat.py): bot NGHE giọng trong kênh và
+# TRẢ LỜI bằng giọng qua model gemini-4-live. Khác hẳn tts_service ở trên —
+# cái kia chỉ đọc lại câu trả lời đã có sẵn dưới dạng chữ. Không có key thì
+# LiveChatCog tự không load, các tính năng khác không ảnh hưởng.
+# Key: dùng cả GEMINI_FALLBACK_1..4 — key chính hết quota giữa buổi thì tự
+# đổi key dự phòng khi nối lại, thay vì buổi trò chuyện đứt hẳn.
+bot.live_voice_service = GeminiLiveService(
+    config.GEMINI_LIVE_API_KEYS[0] if config.GEMINI_LIVE_API_KEYS else None,
+    model=config.GEMINI_LIVE_MODEL,
+    language_code=config.LIVE_LANGUAGE_CODE,
+    voice_name=config.LIVE_VOICE_NAME,
+    fallback_keys=config.GEMINI_LIVE_API_KEYS[1:],
 )
 
 # BẮT BUỘC dùng chung cho mọi cog có phát audio (hiện là cogs/ask.py và
@@ -124,6 +162,9 @@ INITIAL_EXTENSIONS = [
     "cogs.personality",
     "cogs.ask",
     "cogs.playlist",
+    # Sau cogs.personality: LiveChatCog lấy persona qua get_cog() lúc runtime
+    # nên không bắt buộc, nhưng giữ đúng thứ tự phụ thuộc cho dễ đọc.
+    "cogs.live_chat",
 ]
 
 @bot.event
@@ -138,6 +179,16 @@ async def on_ready():
         print(
             "Lưu ý: chưa cấu hình GEMINI_API_KEY hay GROQ_API_KEY nào — "
             "tính năng hỏi đáp (tag bot) đang tắt."
+        )
+    if bot.live_voice_service.is_configured():
+        print(
+            "Trò chuyện voice 2 chiều (/live join) đang bật, model: "
+            f"{bot.live_voice_service.model}"
+        )
+    else:
+        print(
+            "Lưu ý: chưa cấu hình GEMINI_LIVE_API_KEY/GEMINI_API_KEY — "
+            "lệnh /live đang tắt."
         )
     if bot.image_generator.is_configured():
         print(f"Tính năng tạo ảnh /gen_img đang bật, nguồn: {bot.image_generator.name}")

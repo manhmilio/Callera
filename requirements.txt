@@ -4,5 +4,12 @@ python-dotenv>=1.0.0
 Pillow>=10.0.0
 aiosqlite
 PyNaCl
-google-genai
-davey
+google-genai>=3.8.0
+# davey >= 0.2.0: các bản trước giải mã DAVE lỗi, chiều NGHE không dùng được.
+# Xem services/dave_fix.py và services/voice_recv_fix.py.
+davey>=0.2.0
+# Nhận audio từ voice channel (cho cogs/live_chat.py). KHÔNG chính thức:
+# Discord không document chiều nhận, tác giả thư viện cũng ghi rõ "no
+# guarantees of stability" — nên services/voice_recv_fix.py kiểm tra tiền
+# điều kiện trước khi vá, và LiveChatCog tự không load nếu thiếu package này.
+discord-ext-voice-recv>=0.5.2a179

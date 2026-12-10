@@ -62,13 +62,54 @@ người dùng tự đặt không bị mất khi bot restart.
 - Bản đọc được cắt còn ~700 ký tự và bỏ hết markdown/emoji/link trước khi
   đọc (xem `utils/tts_text.py`) — câu trả lời dài sẽ bị đọc gọn lại
 
-> **Lưu ý quan trọng:** bot chỉ **nói**, không **nghe**. Chiều nhận audio từ
-> member thì Discord không hỗ trợ chính thức và hiện không dùng được.
+> **Lưu ý quan trọng:** phần nói được là nhờ `services/dave_fix.py` — vá một
+> lỗ hổng DAVE (E2EE) của `discord.py` 2.7.1. **Không có patch đó thì bot phát
+> audio mà KHÔNG AI NGHE ĐƯỢC, trong khi log vẫn báo phát thành công.** Đừng
+> xoá file đó mà chưa đọc `docs/voice-dave-findings.md`.
+
+### Trò chuyện voice 2 chiều (`live`) — `gemini-4-live`
+
+Khác hẳn tính năng đọc câu trả lời ở trên: ở đây bot **nghe giọng nói** của
+người trong kênh và **trả lời bằng giọng**, qua một WebSocket sống suốt buổi
+tới model `gemini-4-live` (Gemini Live API). Không đi qua TTS, không cần gõ chữ.
+
+```
+/live join     # bot vào kênh voice bạn đang ở và bắt đầu trò chuyện
+/live leave    # kết thúc buổi — AI TRONG KÊNH CŨNG GỌI ĐƯỢC, không riêng người bật
+/live status   # đang chạy bao lâu, tốn bao nhiêu token, đang nghe hay đang nói
+```
+
+Hoặc **nói thẳng "turn off"** là bot rời kênh, không cần gõ lệnh (đổi bằng
+`LIVE_STOP_KEYWORDS`).
+
+- Nghe **tất cả** người trong kênh (trộn thành một dòng audio), **bỏ audio của
+  bot khác** nên nhạc từ bot `m!play` không lọt vào.
+- Dùng chung persona với `/ask` (đổi bằng `/personality`), cộng thêm hướng dẫn
+  riêng cho việc nói: trả lời ngắn, không markdown/emoji vì mọi thứ đều bị đọc.
+- Phiên âm hai chiều được in ra kênh text, để "bot đang nghe gì" là chuyện
+  nhìn thấy được.
+- **Bán song công (mặc định BẬT):** trong lúc bot đang nói thì nó **không
+  nghe**, nói xong mới nghe lại. Đây là cách chữa cho kênh đông người: nhiều
+  người nói chồng lên nhau làm model bị kích hoạt liên tục, nó tự ngắt lời
+  chính mình và trả lời dở câu, nghe như bot bị giật. Đổi lại thì **không ngắt
+  lời bot được** — muốn ngắt lời thì `LIVE_HALF_DUPLEX=false`, nhưng chỉ nên
+  dùng ở kênh ít người.
+- Tự rời khi: kênh không còn ai, không ai nói quá `LIVE_IDLE_TIMEOUT_SECONDS`,
+  hoặc buổi dài quá `LIVE_MAX_SESSION_MINUTES`. Đây là **chốt chi phí**, không
+  phải tính năng cho đẹp — mỗi giây trong kênh đều tính token cả hai chiều
+  (25 token/giây mỗi chiều).
+- Tắt hẳn ở server: `/toggle_feature ten:live_voice_chat bat:false`.
+
+> **Quyền riêng tư:** tính năng này gửi giọng nói của người trong kênh tới
+> Google. Vì vậy `/live join` thông báo công khai trong kênh text, ai trong
+> kênh cũng dừng được bằng `/live leave`, và bot **không ghi âm, không lưu**
+> nội dung hội thoại.
 >
-> Phần nói được là nhờ `services/dave_fix.py` — vá một lỗ hổng DAVE (E2EE) của
-> `discord.py` 2.7.1. **Không có patch đó thì bot phát audio mà KHÔNG AI NGHE
-> ĐƯỢC, trong khi log vẫn báo phát thành công.** Đừng xoá file đó mà chưa đọc
-> `docs/voice-dave-findings.md`.
+> **Chiều NGHE là phần mong manh nhất của bot.** Discord chưa bao giờ document
+> voice receive; thư viện `discord-ext-voice-recv` là không chính thức, và
+> trong kênh E2EE nó cần `services/voice_recv_fix.py` để giải mã DAVE — thiếu
+> patch đó thì bot nhận được toàn frame rác. Chi tiết:
+> `docs/voice-live-chat-plan.md` và `docs/voice-dave-findings.md`.
 
 ### Playlist nhạc (`playlist`)
 
@@ -121,8 +162,11 @@ discord-image-bot/
 │   ├── pixabay.py
 │   ├── aggregator.py
 │   ├── tts_service.py        # Google Cloud TTS (Chirp 3: HD) — text -> mp3
-│   ├── voice_player.py       # Phát audio vào voice, DÙNG CHUNG cho mọi cog
-│   └── dave_fix.py           # Vá DAVE/E2EE của discord.py — THIẾU LÀ KHÔNG AI NGHE ĐƯỢC
+│   ├── voice_player.py       # Phát audio vào voice + giữ session, DÙNG CHUNG cho mọi cog
+│   ├── dave_fix.py           # Vá DAVE/E2EE chiều NÓI — THIẾU LÀ KHÔNG AI NGHE ĐƯỢC
+│   ├── voice_recv_fix.py     # Vá DAVE chiều NGHE — THIẾU LÀ BOT NHẬN TOÀN FRAME RÁC
+│   ├── live_audio.py         # Resample 48k/16k/24k + mix nhiều người + AudioSource stream
+│   └── live_voice_service.py # Gemini Live API (gemini-4-live) — audio 2 chiều
 │
 ├── db/                      # Lớp dữ liệu SQLite (farewell, playlist, config)
 │   ├── connection.py         # init_db() — mở kết nối, tạo bảng nếu chưa có
@@ -144,6 +188,7 @@ discord-image-bot/
     ├── guess.py
     ├── blur_guess.py
     ├── playlist.py
+    ├── live_chat.py          # /live — trò chuyện voice 2 chiều bằng gemini-4-live
     └── farewell.py
 ```
 
@@ -167,11 +212,25 @@ Copy `.env.example` thành `.env` rồi điền giá trị thật:
 | `PEXELS_API_KEY` | Không* | Free 200/giờ, 20.000/tháng |
 | `PIXABAY_API_KEY` | Không* | Free, không giới hạn request |
 | `SQLITE_DB_PATH` | Không | Mặc định `data/bot.sqlite3`, dùng cho module farewell |
+| `GEMINI_API_KEY` | Không** | Nguồn hỏi đáp ƯU TIÊN (có Google Search Grounding). Key **AI Studio**, lấy ở [aistudio.google.com/apikey](https://aistudio.google.com/apikey). Free tier hẹp: ~10 request/phút, 250 request/ngày |
+| `GEMINI_FALLBACK_1` … `_4` | Không | Key AI Studio **dự phòng**, dùng lần lượt 1 → 4 khi key chính hết quota/lỗi. Không cần đủ 4, để trống thì bỏ qua. Dùng cho cả hỏi đáp (vắt hết key Gemini mới sang Groq) và `/live` (đổi key khi nối lại). Lưu ý: free tier tính quota **theo project**, nên key của cùng một project sẽ hết quota cùng lúc — muốn dự phòng thật thì tạo key ở project/tài khoản khác |
+| `GEMINI_MODEL` | Không | Mặc định `gemini-3.5-flash`, dùng cho mọi key Gemini. **Đừng** đặt `gemini-2.5-flash`: key AI Studio mới tạo bị 404 `no longer available to new users`. Hạn mức rộng hơn: `gemini-3.5-flash-lite` |
 | `GOOGLE_CONSOLE_TTS_API_KEY` | Không | Để bot **đọc** câu trả lời trong voice. Key **Google Cloud** (phải bật Cloud Text-to-Speech API cho project) — khác `GEMINI_API_KEY` là key AI Studio. Để trống thì bot chỉ trả lời text |
 | `TTS_VOICE_NAME` | Không | Mặc định `vi-VN-Chirp3-HD-Achernar`. Có 30 giọng `vi-VN-Chirp3-HD-*`, liệt kê bằng `GET https://texttospeech.googleapis.com/v1/voices?languageCode=vi-VN&key=...` |
 | `TTS_SPEAKING_RATE` | Không | Mặc định `1.0`. Chirp 3: HD **không** nhận `pitch` (API trả 400), chỉ đổi được tốc độ |
+| `GEMINI_LIVE_API_KEY` | Không | Cho `/live` (trò chuyện voice 2 chiều). Key **AI Studio**, cùng loại `GEMINI_API_KEY`. Nên để key RIÊNG: voice tính token theo giây audio nên dễ làm hỏi đáp hết quota theo. Để trống thì tự lấy `GEMINI_API_KEY`; cả hai trống thì `/live` tự tắt. Các key `GEMINI_FALLBACK_*` cũng được dùng làm dự phòng cho `/live` |
+| `GEMINI_LIVE_MODEL` | Không | Mặc định `gemini-4-live`. Khác: `gemini-3.8-live`. Liệt kê model Live: `GET https://generativelanguage.googleapis.com/v1beta/models?key=...` rồi lọc `bidiGenerateContent` |
+| `LIVE_VOICE_NAME` | Không | Giọng của model, để trống = mặc định (`Zephyr`). **2150 giọng**, 2 họ: tên một từ (`Kore`, `Puck`, `Charon`…, 30 giọng cổ điển) và tên có gạch ngang (thư viện mở rộng, riêng tiếng Việt có **40 giọng** `vi-vn-*` như `vi-vn-assistant-8`, `vi-vn-tutor-5`, `vi-vn-assistant-3`). Liệt kê: `GET https://generativelanguage.googleapis.com/v1beta/voices?type=prebuilt&pageSize=1000&key=...`. KHÔNG dùng tên giọng Chirp 3: HD ở đây |
+| `LIVE_LANGUAGE_CODE` | Không | Mặc định `vi-VN` |
+| `LIVE_IDLE_TIMEOUT_SECONDS` | Không | Mặc định `120`. Không ai nói quá lâu thì bot tự rời. `0` = tắt chốt (không khuyến khích) |
+| `LIVE_MAX_SESSION_MINUTES` | Không | Mặc định `30`. Mỗi buổi dài nhất bao nhiêu phút. `0` = tắt chốt |
+| `LIVE_STOP_KEYWORDS` | Không | Mặc định `turn off`. Từ khoá **nói ra** để bot rời kênh, ngăn cách bằng dấu phẩy. So khớp sau khi bỏ dấu + bỏ ký tự đặc biệt nên `turn off` / `Turn-Off` / `turnoff` đều khớp |
+| `LIVE_HALF_DUPLEX` | Không | Mặc định `true` — lúc bot nói thì không nghe (chống chồng tiếng ở kênh đông). `false` để ngắt lời bot được |
 
 *Cần ít nhất 1 trong 3 API key ảnh, không bắt buộc phải có đủ cả 3.
+
+**Cần ít nhất 1 trong 3 key hỏi đáp (`GEMINI_API_KEY`, `GROQ_API_KEY`,
+`VYCE_API_KEY`), không bắt buộc đủ cả 3.
 
 ### Đăng ký Discord Bot
 

@@ -21,6 +21,56 @@ PIXABAY_API_KEY = os.getenv("PIXABAY_API_KEY")
 # nguồn dự phòng).
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
+# Key AI Studio DỰ PHÒNG — GEMINI_FALLBACK_1..4 trong .env, dùng lần lượt
+# theo đúng số thứ tự. Lý do có: free tier AI Studio rất hẹp (~10 RPM /
+# 250 RPD mỗi key) nên key chính nghẽn là cả tính năng hỏi đáp đứng, dù
+# Google cho tạo nhiều key miễn phí. Không cần điền đủ 4 — để trống cái nào
+# thì cái đó bị bỏ qua, điền thêm sau chỉ cần sửa .env, không sửa code.
+#
+# Dùng ở HAI chỗ (xem GEMINI_API_KEYS / GEMINI_LIVE_API_KEYS bên dưới):
+#   - hỏi đáp: mỗi key thành 1 GeminiQAService trong QAAggregator, hết quota
+#     key này thì tự nhảy key sau, chỉ khi hết cả Gemini mới sang Groq.
+#   - /live: GeminiLiveService đổi key khi nối lại nếu key đang dùng lỗi.
+GEMINI_FALLBACK_KEYS = [
+    key.strip()
+    for key in (os.getenv(f"GEMINI_FALLBACK_{i}") for i in range(1, 5))
+    if key and key.strip()
+]
+
+
+def _ordered_unique(*keys: str | None) -> list[str]:
+    """Bỏ key rỗng và key trùng, GIỮ NGUYÊN thứ tự ưu tiên truyền vào.
+
+    Trùng là chuyện hay xảy ra khi copy .env (vd GEMINI_LIVE_API_KEY để
+    trống nên tự lấy GEMINI_API_KEY, hoặc dán cùng một key vào 2 biến) —
+    nếu không lọc thì aggregator sẽ thử lại đúng key vừa hết quota.
+    """
+    seen: set[str] = set()
+    result: list[str] = []
+    for key in keys:
+        cleaned = (key or "").strip()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            result.append(cleaned)
+    return result
+
+
+# Toàn bộ key AI Studio dùng cho HỎI ĐÁP, theo thứ tự thử: key chính trước,
+# rồi GEMINI_FALLBACK_1..4. bot.py dựng 1 GeminiQAService cho mỗi key.
+GEMINI_API_KEYS = _ordered_unique(GEMINI_API_KEY, *GEMINI_FALLBACK_KEYS)
+
+# Model hỏi đáp, dùng cho MỌI key ở trên.
+#
+# ĐO ĐƯỢC 2026-12-11, đừng đổi về 2.5 nữa: key AI Studio mới tạo gọi
+# `gemini-2.5-flash` bị 404 "This model is no longer available to new users.
+# Please update your code to use models/gemini-3.5-flash-lite". Key cũ thì vẫn
+# gọi được 2.5 — nên nếu để model cũ, các key dự phòng mới tạo sẽ CHẾT NGAY
+# chứ không đỡ được gì cho key chính. `gemini-3.5-flash` thì cả key cũ lẫn key
+# mới đều gọi được, nên lấy làm mặc định chung.
+# Hạn mức hẹp quá thì đổi sang `gemini-3.5-flash-lite` (rẻ/rộng hơn, chất
+# lượng thấp hơn một chút).
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash")
+
 # Dùng cho services/groq_qa_service.py — nguồn hỏi đáp DỰ PHÒNG, tự động
 # được QAAggregator gọi tới khi GEMINI_API_KEY bị rate limit/lỗi (free tier
 # Gemini chỉ ~10 requests/phút, 250 requests/ngày, rất dễ nghẽn khi nhiều
@@ -59,6 +109,82 @@ GOOGLE_CONSOLE_TTS_API_KEY = os.getenv("GOOGLE_CONSOLE_TTS_API_KEY")
 TTS_VOICE_NAME = os.getenv("TTS_VOICE_NAME", "vi-VN-Chirp3-HD-Achernar")
 TTS_LANGUAGE_CODE = os.getenv("TTS_LANGUAGE_CODE", "vi-VN")
 TTS_SPEAKING_RATE = float(os.getenv("TTS_SPEAKING_RATE", "1.0"))
+
+# ---------------------------------------------------------------------------
+# Trò chuyện voice 2 chiều (cogs/live_chat.py — Gemini Live API)
+# ---------------------------------------------------------------------------
+# Đây là luồng KHÁC HẲN phần TTS ở trên: không phải "đọc câu trả lời đã có",
+# mà bot NGHE giọng người trong voice và TRẢ LỜI bằng giọng, qua một WebSocket
+# sống suốt buổi (model `gemini-4-live`, method bidiGenerateContent).
+#
+# Key: dùng key AI Studio, GIỐNG LOẠI với GEMINI_API_KEY ở trên. Tách riêng
+# biến vì hai thứ này tiêu quota rất khác nhau — hỏi đáp thì vài request lẻ,
+# còn trò chuyện voice tính theo GIÂY audio (25 token/giây mỗi chiều). Dùng
+# một key cho cả hai là một buổi voice dài có thể làm tính năng hỏi đáp hết
+# quota theo. Để trống thì tự lấy GEMINI_API_KEY, và nếu cả hai đều trống thì
+# LiveChatCog không load (các tính năng khác không ảnh hưởng).
+GEMINI_LIVE_API_KEY = os.getenv("GEMINI_LIVE_API_KEY") or GEMINI_API_KEY
+
+# Thứ tự key cho /live: key Live trước, rồi GEMINI_FALLBACK_1..4, cuối cùng
+# là key hỏi đáp. GeminiLiveService chỉ đổi sang key sau khi key đang dùng
+# làm MỞ/NỐI LẠI socket thất bại (hết quota, key sai), chứ không đổi giữa
+# buổi đang chạy êm — đổi key là mất ngữ cảnh hội thoại.
+GEMINI_LIVE_API_KEYS = _ordered_unique(
+    GEMINI_LIVE_API_KEY, *GEMINI_FALLBACK_KEYS, GEMINI_API_KEY
+)
+
+# Model Live. Đã xác thực 2026-12-09: `gemini-4-live` gọi được bằng key AI
+# Studio thường. Lựa chọn khác: `gemini-3.8-live` (cùng giá, không có
+# thinking, có thể nhanh hơn), `gemini-3.1-flash-live-preview`.
+GEMINI_LIVE_MODEL = os.getenv("GEMINI_LIVE_MODEL", "gemini-4-live")
+
+# Giọng của model. Để TRỐNG = giọng mặc định (`Zephyr`).
+#
+# Có 2150 giọng, chia 2 họ (services/live_voice_service.py tự khai đúng dạng):
+#   - 30 giọng "cổ điển", tên một từ: Kore, Puck, Zephyr, Charon, Aoede...
+#   - thư viện mở rộng, tên có gạch ngang: vi-vn-assistant-8, vi-vn-tutor-5...
+#     Riêng tiếng Việt có 40 giọng `vi-vn-*` (advisor / assistant / concierge /
+#     csagent / training / tutor), mỗi giọng có mô tả tuổi–giới–tông giọng.
+#
+# Liệt kê đầy đủ (có phân trang):
+#   GET https://generativelanguage.googleapis.com/v1beta/voices?type=prebuilt&pageSize=1000&key=...
+#
+# LƯU Ý: đây KHÔNG phải TTS_VOICE_NAME ở trên — hai hệ thống giọng khác nhau
+# hoàn toàn, tên giọng Chirp 3: HD không dùng được ở đây và ngược lại.
+LIVE_VOICE_NAME = os.getenv("LIVE_VOICE_NAME", "")
+
+LIVE_LANGUAGE_CODE = os.getenv("LIVE_LANGUAGE_CODE", "vi-VN")
+
+# Hai CHỐT CHI PHÍ (không phải tính năng cho đẹp): mỗi giây bot ngồi trong
+# kênh đều tính token cả hai chiều. 0 = tắt chốt, KHÔNG khuyến khích.
+LIVE_IDLE_TIMEOUT_SECONDS = float(os.getenv("LIVE_IDLE_TIMEOUT_SECONDS", "120"))
+LIVE_MAX_SESSION_MINUTES = float(os.getenv("LIVE_MAX_SESSION_MINUTES", "30"))
+
+# Từ khoá NÓI RA để tắt bot, ngăn cách bằng dấu phẩy. So khớp sau khi bỏ dấu
+# tiếng Việt và bỏ mọi ký tự không phải chữ/số, nên "turn off", "turn-off",
+# "Turn, off" đều khớp.
+LIVE_STOP_KEYWORDS = [
+    kw.strip()
+    for kw in os.getenv("LIVE_STOP_KEYWORDS", "turn off").split(",")
+    if kw.strip()
+]
+
+# BÁN SONG CÔNG (half-duplex): trong lúc bot đang nói thì KHÔNG gửi tiếng
+# trong kênh lên API, xong mới nghe lại.
+#
+# Vì sao mặc định BẬT: kênh đông người nói chồng lên nhau làm model bị kích
+# hoạt liên tục — nó tự ngắt lời chính mình, trả lời dở câu rồi lại trả lời
+# tiếp, nghe như bot bị giật.
+#
+# Đổi lại, TẮT khả năng ngắt lời (barge-in): trong lúc bot đang nói thì nói
+# chen vào nó không nghe. Muốn ngắt lời được thì đặt LIVE_HALF_DUPLEX=false,
+# nhưng chỉ nên làm ở kênh ít người.
+LIVE_HALF_DUPLEX = os.getenv("LIVE_HALF_DUPLEX", "true").strip().lower() not in (
+    "0",
+    "false",
+    "no",
+    "off",
+)
 
 # Đường dẫn file SQLite dùng cho module farewell (db/connection.py).
 # Mặc định nằm trong thư mục data/ — thư mục này được mount qua Docker volume

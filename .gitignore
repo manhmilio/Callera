@@ -29,3 +29,5 @@ Thumbs.db
 
 # Logs
 *.log
+# File ghi âm do spike_voice_recv.py tạo ra — KHÔNG giữ lại giọng người thật
+recv_*.wav
