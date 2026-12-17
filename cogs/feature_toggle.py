@@ -35,6 +35,9 @@ FEATURE_CHOICES = [
     app_commands.Choice(
         name="Trò chuyện voice 2 chiều (live_voice_chat)", value="live_voice_chat"
     ),
+    app_commands.Choice(
+        name="/live chỉ dùng tiếng Anh (live_english)", value="live_english"
+    ),
 ]
 
 FEATURE_DISPLAY_NAMES = {
@@ -43,6 +46,7 @@ FEATURE_DISPLAY_NAMES = {
     "voice_answer": "Đọc câu trả lời trong voice",
     "text_answer": "Gửi câu trả lời vào kênh chat",
     "live_voice_chat": "Trò chuyện voice 2 chiều",
+    "live_english": "/live chỉ dùng tiếng Anh",
 }
 
 # Giải thích thêm sau khi bật/tắt, cho những cờ mà hệ quả không hiển nhiên.
@@ -72,6 +76,21 @@ FEATURE_HINTS = {
             "Ai trong kênh cũng dừng được bằng `/live leave`."
         ),
         False: "Lệnh `/live join` sẽ bị từ chối ở server này.",
+    },
+    # Cờ này MẶC ĐỊNH TẮT (khác các cờ khác) — cogs/live_chat.py đọc nó với
+    # default=False.
+    "live_english": {
+        True: (
+            "Từ lần `/live join` tiếp theo, bot sẽ **nói và nhắn tin hoàn toàn "
+            "bằng tiếng Anh** trong buổi trò chuyện voice. Người trong kênh vẫn "
+            "nói tiếng Việt được — bot hiểu nhưng trả lời bằng tiếng Anh.\n"
+            "Buổi **đang chạy** (nếu có) không đổi: `/live leave` rồi "
+            "`/live join` lại để áp dụng. Từ khoá tắt vẫn là \"turn off\"."
+        ),
+        False: (
+            "Từ lần `/live join` tiếp theo, bot quay về nói tiếng Việt. "
+            "Buổi đang chạy (nếu có) không đổi cho tới khi join lại."
+        ),
     },
 }
 

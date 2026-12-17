@@ -119,6 +119,265 @@ VOICE_STYLE_SUFFIX = """
   biệt một câu thật ngắn rồi thôi.
 """
 
+# ------------------------------------------------------------------------------
+# CHẾ ĐỘ TIẾNG ANH (/toggle_feature ten:live_english, mặc định TẮT)
+# ------------------------------------------------------------------------------
+# Khi bật: bot NÓI và NHẮN mọi thứ thuộc /live bằng tiếng Anh. Người trong
+# kênh vẫn nói tiếng Việt được — bot hiểu, nhưng trả lời bằng tiếng Anh.
+# Chỉ áp dụng lúc `/live join`: buổi đang chạy giữ nguyên ngôn ngữ, vì system
+# prompt + giọng đã gửi lên API lúc mở session.
+LIVE_ENGLISH_FEATURE_NAME = "live_english"
+
+LANG_VI = "vi"
+LANG_EN = "en"
+
+# Persona gốc (data/personas.py) viết bằng TIẾNG VIỆT, xưng "tao/mày". Chỉ
+# đổi `language_code` thì model vẫn rất dễ trả lời tiếng Việt theo persona —
+# nên luật ngôn ngữ phải nói thẳng, và nói ở CẢ ĐẦU lẫn CUỐI system prompt
+# (đầu: ưu tiên cao nhất; cuối: thứ model đọc gần nhất).
+VOICE_LANGUAGE_PREFIX_EN = """\
+LANGUAGE RULE — HIGHEST PRIORITY, OVERRIDES EVERYTHING BELOW:
+In this session you speak ONLY ENGLISH. The personality description below is \
+written in Vietnamese, but you must never answer in Vietnamese.
+
+"""
+
+VOICE_STYLE_SUFFIX_EN = """
+
+--- Context: you are TALKING OUT LOUD in a Discord voice channel ---
+- ALWAYS reply in ENGLISH, even when people speak Vietnamese or mix \
+languages. Understand them, then answer in English. Never switch to \
+Vietnamese, not even for a single word, unless someone explicitly asks how \
+to say something in Vietnamese.
+- Keep the personality and attitude described above, but express it \
+naturally in English (the Vietnamese "tao/mày" style becomes casual, cheeky \
+English — do not translate word by word).
+- Keep replies SHORT, like a real conversation: 1-3 sentences. No monologues.
+- NO markdown, bullet points, emoji, links or code blocks — everything you \
+say is read out loud.
+- There may be SEVERAL people in the channel, all mixed into one audio \
+stream, so you cannot tell who is speaking. Do not guess names.
+- If you did not hear clearly, ask again instead of making things up.
+- If nobody is talking to you, stay SILENT. Do not start conversations.
+- If someone says "turn off", they want you to leave the channel, it is not \
+a question: just say a very short goodbye.
+"""
+
+# Mọi tin nhắn /live gửi vào Discord, theo ngôn ngữ của buổi. Thêm chuỗi mới
+# thì thêm vào CẢ HAI — scratch test kiểm tra hai bên đủ cùng bộ key.
+# Log (logger.*) cố ý KHÔNG nằm ở đây: log là cho người vận hành, giữ tiếng
+# Việt.
+MESSAGES: dict[str, dict[str, str]] = {
+    LANG_VI: {
+        # --- trước khi có buổi ---
+        "feature_off": (
+            "Tính năng trò chuyện voice đang TẮT ở server này. "
+            "Admin bật lại bằng `/toggle_feature live_voice_chat`."
+        ),
+        "not_in_voice": "Bạn phải đang ở trong một kênh voice đã, rồi gọi lại `/live join`.",
+        "already_running": (
+            "Mình đang trò chuyện ở **{channel}** rồi. "
+            "Dùng `/live leave` để kết thúc buổi đó trước."
+        ),
+        "voice_busy": "Voice của server đang bị chiếm: {error}",
+        "voice_failed": "Không vào voice được: {error}",
+        "open_failed": "Không mở được buổi trò chuyện: {error}",
+        "open_unexpected": (
+            "Có lỗi không lường trước khi kết nối tới Gemini Live, thử lại sau nhé."
+        ),
+        "start_failed": "Không khởi động được buổi trò chuyện, thử lại nhé.",
+        "deafened_no_perm": (
+            "⚠️ Bot đang bị **server-deafen** nên sẽ không nghe được ai nói. "
+            "Nhờ admin bỏ deafen cho bot (hoặc cấp quyền *Deafen Members* "
+            "để bot tự bỏ) rồi thử lại."
+        ),
+        "deafened_failed": "⚠️ Bot đang bị server-deafen và không tự bỏ được: {error}",
+        # --- thông báo lúc join ---
+        "join_header": (
+            "🎙️ **Mình vào {channel} trò chuyện rồi, nói chuyện bình thường nhé.**"
+        ),
+        "join_privacy": (
+            "• Giọng nói trong kênh được gửi tới Gemini (`{model}`) để mình nghe "
+            "và trả lời. Mình **không ghi âm, không lưu lại**."
+        ),
+        "join_transcript": "• Phiên âm sẽ hiện ở kênh này để mọi người thấy mình đang nghe gì.",
+        "join_stop": "• **Bất kỳ ai** trong kênh đều có thể dừng bằng `/live leave`.",
+        "join_stop_keyword": (
+            "• **Bất kỳ ai** trong kênh đều có thể dừng bằng `/live leave`, "
+            'hoặc nói thẳng "**{keyword}**".'
+        ),
+        "join_half_duplex_on": (
+            "• Trong lúc mình đang nói thì mình **không nghe** (tránh chồng tiếng "
+            "khi nhiều người nói cùng lúc) — mình nói xong sẽ nghe lại ngay."
+        ),
+        "join_half_duplex_off": "• Có thể ngắt lời mình giữa câu.",
+        "join_limits": "• Tự rời khi: {limits}.",
+        "limit_idle": "im lặng {seconds:.0f}s",
+        "limit_max": "quá {minutes:.0f} phút",
+        "limit_empty": "kênh không còn ai",
+        # --- trong buổi ---
+        "transcript_heard": "🗣️ **nghe được:** {text}",
+        "transcript_said": "🤖 **Callera:** {text}",
+        "keyword_heard": '🛑 Nghe thấy "**{keyword}**" — mình ra nhé.',
+        "dave_failed": (
+            "Tầng mã hoá voice của Discord không hồi lại được nên mình phải "
+            "dừng buổi trò chuyện. Thử `/live join` lại nhé."
+        ),
+        "session_ended": (
+            "👋 Kết thúc buổi trò chuyện ({reason}). Đã nói chuyện {minutes:.1f} phút."
+        ),
+        # --- lý do kết thúc (hiện trong session_ended) ---
+        "reason_empty": "không còn ai trong kênh voice",
+        "reason_idle": "không ai nói trong {seconds:.0f} giây",
+        "reason_max": "đã hết {minutes:.0f} phút tối đa mỗi buổi",
+        "reason_keyword": 'có người nói từ khoá "{keyword}"',
+        "reason_closed": "{detail}",
+        "reason_closed_default": "session đã đóng",
+        "reason_leave": "{name} gọi /live leave",
+        "reason_kicked": "bot bị ngắt khỏi kênh voice",
+        "reason_moved": "bot bị chuyển sang kênh khác",
+        "reason_unload": "bot đang tắt/reload",
+        "reason_start_failed": "lỗi khi khởi động",
+        "reason_dave": "tầng mã hoá DAVE không sẵn sàng lại được",
+        # --- /live leave ---
+        "no_session": "Hiện không có buổi trò chuyện nào đang chạy.",
+        "left": "👋 Xong, mình ra. Buổi vừa rồi dài {minutes:.1f} phút.",
+        # --- /live status ---
+        "status_no_session": (
+            "Không có buổi nào đang chạy. Vào voice rồi gõ `/live join` để bắt đầu."
+        ),
+        "status_channel": "**Kênh:** {channel}",
+        "status_language": "**Ngôn ngữ:** Tiếng Việt",
+        "status_model": "**Model:** `{model}`",
+        "status_elapsed": "**Đã chạy:** {minutes:.1f} phút",
+        "status_last_voice": "**Lần cuối có người nói:** {seconds:.0f}s trước",
+        "status_speakers": "**Số người bot từng nghe thấy:** {count}",
+        "status_tokens": "**Token:** {total} (vào {prompt} / ra {response})",
+        "status_reconnects": "**Nối lại session:** {count} lần",
+        "status_key_switches": "**Đổi key dự phòng:** {count} lần",
+        "status_pending": "**Audio chờ phát:** {count} byte",
+        "status_dropped": "**Frame bỏ (uplink nghẽn):** {count}",
+        "status_half_on": (
+            "**Bán song công:** BẬT — đã bỏ {seconds:.0f}s tiếng trong lúc bot nói, "
+            "mở tai lại {count} lần"
+        ),
+        "status_half_off": (
+            "**Bán song công:** TẮT (ngắt lời được, nhưng kênh đông sẽ bị chồng tiếng)"
+        ),
+        "status_listening_no": "**Đang nghe:** KHÔNG (bot đang nói)",
+        "status_listening_yes": "**Đang nghe:** có",
+        "status_keywords": "**Từ khoá tắt bằng lời nói:** {keywords}",
+    },
+    LANG_EN: {
+        "feature_off": (
+            "Voice chat is turned OFF on this server. "
+            "An admin can turn it back on with `/toggle_feature live_voice_chat`."
+        ),
+        "not_in_voice": "Join a voice channel first, then run `/live join` again.",
+        "already_running": (
+            "I'm already chatting in **{channel}**. "
+            "Use `/live leave` to end that session first."
+        ),
+        "voice_busy": (
+            "The server's voice connection is busy with another feature right now. "
+            "Try again in a moment."
+        ),
+        "voice_failed": "I couldn't join the voice channel. Please try again.",
+        "open_failed": (
+            "I couldn't start the conversation with Gemini Live. Please try again later."
+        ),
+        "open_unexpected": (
+            "Something unexpected went wrong while connecting to Gemini Live. "
+            "Please try again later."
+        ),
+        "start_failed": "I couldn't start the conversation. Please try again.",
+        "deafened_no_perm": (
+            "⚠️ I'm **server-deafened**, so I can't hear anyone. Ask an admin to "
+            "undeafen me (or give me the *Deafen Members* permission so I can do "
+            "it myself), then try again."
+        ),
+        "deafened_failed": (
+            "⚠️ I'm server-deafened and couldn't undeafen myself, so I can't hear anyone."
+        ),
+        "join_header": "🎙️ **I'm in {channel} now. Just talk normally — I'll answer in English.**",
+        "join_privacy": (
+            "• Voices in this channel are sent to Gemini (`{model}`) so I can hear "
+            "and reply. I **don't record or store** anything."
+        ),
+        "join_transcript": "• A transcript will appear in this channel so everyone can see what I hear.",
+        "join_stop": "• **Anyone** in the channel can stop me with `/live leave`.",
+        "join_stop_keyword": (
+            "• **Anyone** in the channel can stop me with `/live leave`, "
+            'or just say "**{keyword}**".'
+        ),
+        "join_half_duplex_on": (
+            "• While I'm talking I **don't listen** (so people talking over each "
+            "other don't confuse me) — I'll listen again as soon as I finish."
+        ),
+        "join_half_duplex_off": "• You can interrupt me mid-sentence.",
+        "join_limits": "• I'll leave automatically when: {limits}.",
+        "limit_idle": "nobody talks for {seconds:.0f}s",
+        "limit_max": "the session passes {minutes:.0f} minutes",
+        "limit_empty": "the channel is empty",
+        "transcript_heard": "🗣️ **Heard:** {text}",
+        "transcript_said": "🤖 **Callera:** {text}",
+        "keyword_heard": '🛑 Heard "**{keyword}**" — leaving now.',
+        "dave_failed": (
+            "Discord's voice encryption layer couldn't recover, so I had to end "
+            "the conversation. Try `/live join` again."
+        ),
+        "session_ended": (
+            "👋 Conversation ended ({reason}). We talked for {minutes:.1f} minutes."
+        ),
+        "reason_empty": "nobody is left in the voice channel",
+        "reason_idle": "nobody talked for {seconds:.0f} seconds",
+        "reason_max": "the {minutes:.0f}-minute session limit was reached",
+        "reason_keyword": 'someone said "{keyword}"',
+        # `detail` từ live_voice_service là tiếng Việt -> không đưa ra ngoài.
+        "reason_closed": "the connection to Gemini Live was closed",
+        "reason_closed_default": "the connection to Gemini Live was closed",
+        "reason_leave": "{name} used /live leave",
+        "reason_kicked": "I was disconnected from the voice channel",
+        "reason_moved": "I was moved to another channel",
+        "reason_unload": "the bot is shutting down or reloading",
+        "reason_start_failed": "an error occurred while starting",
+        "reason_dave": "the DAVE encryption layer could not recover",
+        "no_session": "There's no voice conversation running right now.",
+        "left": "👋 Done, I'm out. That session lasted {minutes:.1f} minutes.",
+        "status_no_session": (
+            "No session is running. Join a voice channel and type `/live join` to start."
+        ),
+        "status_channel": "**Channel:** {channel}",
+        "status_language": "**Language:** English",
+        "status_model": "**Model:** `{model}`",
+        "status_elapsed": "**Running for:** {minutes:.1f} minutes",
+        "status_last_voice": "**Last heard someone:** {seconds:.0f}s ago",
+        "status_speakers": "**People heard so far:** {count}",
+        "status_tokens": "**Tokens:** {total} (in {prompt} / out {response})",
+        "status_reconnects": "**Session reconnects:** {count}",
+        "status_key_switches": "**Switched to backup key:** {count} times",
+        "status_pending": "**Audio waiting to play:** {count} bytes",
+        "status_dropped": "**Dropped frames (uplink congestion):** {count}",
+        "status_half_on": (
+            "**Half-duplex:** ON — ignored {seconds:.0f}s of audio while I was "
+            "talking, resumed listening {count} times"
+        ),
+        "status_half_off": (
+            "**Half-duplex:** OFF (you can interrupt me, but busy channels will overlap)"
+        ),
+        "status_listening_no": "**Listening:** NO (I'm talking)",
+        "status_listening_yes": "**Listening:** yes",
+        "status_keywords": "**Spoken stop keywords:** {keywords}",
+    },
+}
+
+
+def _t(lang: str, key: str, **kwargs) -> str:
+    """Lấy chuỗi theo ngôn ngữ; thiếu key bên tiếng Anh thì rơi về tiếng Việt."""
+    table = MESSAGES.get(lang, MESSAGES[LANG_VI])
+    template = table.get(key) or MESSAGES[LANG_VI][key]
+    return template.format(**kwargs)
+
 
 def _collapse(text: str) -> str:
     """Bỏ dấu, viết thường, bỏ mọi ký tự không phải chữ/số.
@@ -172,6 +431,7 @@ class LiveSession:
         text_channel: discord.abc.Messageable,
         starter: discord.Member,
         conversation,
+        lang: str = LANG_VI,
     ) -> None:
         self.cog = cog
         self.voice_client = voice_client
@@ -179,6 +439,8 @@ class LiveSession:
         self.text_channel = text_channel
         self.starter = starter
         self.conversation = conversation
+        # Chốt lúc join, không đổi giữa buổi (xem LIVE_ENGLISH_FEATURE_NAME).
+        self.lang = lang
 
         self.mixer = SpeakerMixer()
         self.resampler = Resampler()
@@ -208,6 +470,10 @@ class LiveSession:
         self._stopped = False
         self._user_text: list[str] = []
         self._bot_text: list[str] = []
+
+    def t(self, key: str, **kwargs) -> str:
+        """Chuỗi hiển thị theo ngôn ngữ của buổi này."""
+        return _t(self.lang, key, **kwargs)
 
     # --------------------------------------------------------------- lifecycle
 
@@ -295,11 +561,8 @@ class LiveSession:
         self.source.clear()
 
         if not await self.cog.voice_player.wait_for_encryption(self.voice_client):
-            await self.stop("tầng mã hoá DAVE không sẵn sàng lại được")
-            await self._announce(
-                "Tầng mã hoá voice của Discord không hồi lại được nên mình phải "
-                "dừng buổi trò chuyện. Thử `/live join` lại nhé."
-            )
+            await self.stop(self.t("reason_dave"))
+            await self._announce(self.t("dave_failed"))
             return
 
         try:
@@ -428,9 +691,15 @@ class LiveSession:
                 # API chủ động kết thúc (hết đường nối lại), khác với người
                 # dùng gõ /live leave. stop() biết bỏ task hiện tại ra nên
                 # await thẳng ở đây là an toàn.
+                if event.detail:
+                    logger.info("[live] Session đóng: %s", event.detail)
                 await self.cog.end_session(
                     self.voice_channel.guild,
-                    reason=event.detail or "session đã đóng",
+                    reason=(
+                        self.t("reason_closed", detail=event.detail)
+                        if event.detail
+                        else self.t("reason_closed_default")
+                    ),
                     announce=True,
                 )
                 return
@@ -454,13 +723,11 @@ class LiveSession:
                 # Im ngay, đừng nói nốt câu đang nói: người ta vừa bảo tắt.
                 self.source.clear()
                 self._recent_speech = ""
-                await self._announce(
-                    f'🛑 Nghe thấy "**{keyword}**" — mình ra nhé.'
-                )
+                await self._announce(self.t("keyword_heard", keyword=keyword))
                 # announce=False: đã tự thông báo ở trên, khỏi gửi 2 tin liền.
                 await self.cog.end_session(
                     self.voice_channel.guild,
-                    reason=f'có người nói từ khoá "{keyword}"',
+                    reason=self.t("reason_keyword", keyword=keyword),
                     announce=False,
                 )
                 return True
@@ -477,9 +744,13 @@ class LiveSession:
 
         lines = []
         if heard:
-            lines.append(f"🗣️ **nghe được:** {heard[:MAX_TRANSCRIPT_CHARS // 2]}")
+            lines.append(
+                self.t("transcript_heard", text=heard[: MAX_TRANSCRIPT_CHARS // 2])
+            )
         if said:
-            lines.append(f"🤖 **Callera:** {said[:MAX_TRANSCRIPT_CHARS // 2]}")
+            lines.append(
+                self.t("transcript_said", text=said[: MAX_TRANSCRIPT_CHARS // 2])
+            )
 
         await self._announce("\n".join(lines))
 
@@ -505,7 +776,7 @@ class LiveSession:
             if not humans:
                 await self.cog.end_session(
                     self.voice_channel.guild,
-                    reason="không còn ai trong kênh voice",
+                    reason=self.t("reason_empty"),
                     announce=True,
                 )
                 return
@@ -518,7 +789,7 @@ class LiveSession:
             ):
                 await self.cog.end_session(
                     self.voice_channel.guild,
-                    reason=f"không ai nói trong {idle:.0f} giây",
+                    reason=self.t("reason_idle", seconds=idle),
                     announce=True,
                 )
                 return
@@ -530,7 +801,9 @@ class LiveSession:
             ):
                 await self.cog.end_session(
                     self.voice_channel.guild,
-                    reason=f"đã hết {config.LIVE_MAX_SESSION_MINUTES:.0f} phút tối đa mỗi buổi",
+                    reason=self.t(
+                        "reason_max", minutes=config.LIVE_MAX_SESSION_MINUTES
+                    ),
                     announce=True,
                 )
                 return
@@ -550,8 +823,11 @@ class LiveChatCog(commands.Cog):
     async def cog_unload(self) -> None:
         for guild_id in list(self.sessions):
             guild = self.bot.get_guild(guild_id)
-            if guild is not None:
-                await self.end_session(guild, reason="bot đang tắt/reload", announce=False)
+            session = self.sessions.get(guild_id)
+            if guild is not None and session is not None:
+                await self.end_session(
+                    guild, reason=session.t("reason_unload"), announce=False
+                )
 
     # ------------------------------------------------------------------ helpers
 
@@ -560,20 +836,33 @@ class LiveChatCog(commands.Cog):
             self.bot.db, guild_id, LIVE_FEATURE_NAME
         )
 
-    async def _voice_system_prompt(self, guild_id: int | None) -> str:
+    async def _lang_for(self, guild_id: int | None) -> str:
+        """Ngôn ngữ /live của guild. Mặc định tiếng Việt — cờ này mặc định TẮT."""
+        if guild_id is None:
+            return LANG_VI
+        english = await feature_config_repository.is_feature_enabled(
+            self.bot.db, guild_id, LIVE_ENGLISH_FEATURE_NAME, default=False
+        )
+        return LANG_EN if english else LANG_VI
+
+    async def _voice_system_prompt(self, guild_id: int | None, lang: str) -> str:
         """Persona đang chọn của guild + hướng dẫn riêng cho việc NÓI.
 
         Dùng chung `cogs/personality.py` với `cogs/ask.py` để `/personality`
-        áp dụng cho cả voice, thay vì có hai cá tính lệch nhau.
+        áp dụng cho cả voice, thay vì có hai cá tính lệch nhau. Chế độ tiếng
+        Anh vẫn giữ persona đó, chỉ bọc thêm luật ngôn ngữ ở đầu và cuối.
         """
         personality_cog = self.bot.get_cog("PersonalityCog")
         if personality_cog is None:
             key = DEFAULT_PERSONA
         else:
             key = await personality_cog.get_current_persona_key(guild_id)
-        return get_persona(key)["system_prompt"] + VOICE_STYLE_SUFFIX
+        persona_prompt = get_persona(key)["system_prompt"]
+        if lang == LANG_EN:
+            return VOICE_LANGUAGE_PREFIX_EN + persona_prompt + VOICE_STYLE_SUFFIX_EN
+        return persona_prompt + VOICE_STYLE_SUFFIX
 
-    async def _undeafen_if_needed(self, guild: discord.Guild) -> str | None:
+    async def _undeafen_if_needed(self, guild: discord.Guild, lang: str) -> str | None:
         """Bot bị server-deafen là nhận 0 packet, không liên quan gì DAVE.
 
         Đã mất một lần điều tra vì chuyện này (docs/voice-dave-findings.md).
@@ -583,22 +872,23 @@ class LiveChatCog(commands.Cog):
         if me is None or me.voice is None or not me.voice.deaf:
             return None
         if not me.guild_permissions.deafen_members:
-            return (
-                "⚠️ Bot đang bị **server-deafen** nên sẽ không nghe được ai nói. "
-                "Nhờ admin bỏ deafen cho bot (hoặc cấp quyền *Deafen Members* "
-                "để bot tự bỏ) rồi thử lại."
-            )
+            return _t(lang, "deafened_no_perm")
         try:
             await me.edit(deafen=False)
             logger.info("[live] Đã tự bỏ server-deafen ở guild %s.", guild.id)
             return None
         except discord.HTTPException as exc:
-            return f"⚠️ Bot đang bị server-deafen và không tự bỏ được: {exc}"
+            logger.warning("[live] Không tự bỏ được server-deafen: %s", exc)
+            return _t(lang, "deafened_failed", error=exc)
 
     async def end_session(
         self, guild: discord.Guild, *, reason: str, announce: bool
     ) -> bool:
-        """Dừng buổi của guild (nếu có) và nhả voice. An toàn khi gọi nhiều lần."""
+        """Dừng buổi của guild (nếu có) và nhả voice. An toàn khi gọi nhiều lần.
+
+        `reason` phải là chuỗi ĐÃ theo ngôn ngữ của buổi (`session.t(...)`),
+        vì nó được in thẳng ra kênh text khi `announce=True`.
+        """
         session = self.sessions.pop(guild.id, None)
         if session is None:
             return False
@@ -610,7 +900,7 @@ class LiveChatCog(commands.Cog):
         if announce:
             minutes = (time.monotonic() - session.started_at) / 60
             await session._announce(
-                f"👋 Kết thúc buổi trò chuyện ({reason}). Đã nói chuyện {minutes:.1f} phút."
+                session.t("session_ended", reason=reason, minutes=minutes)
             )
         return True
 
@@ -624,19 +914,19 @@ class LiveChatCog(commands.Cog):
             )
             return
 
+        # Đọc ngôn ngữ TRƯỚC mọi tin nhắn, để cả lời từ chối cũng đúng ngôn ngữ.
+        lang = await self._lang_for(interaction.guild.id)
+
         if not await self._feature_on(interaction.guild.id):
             await interaction.response.send_message(
-                "Tính năng trò chuyện voice đang TẮT ở server này. "
-                "Admin bật lại bằng `/toggle_feature live_voice_chat`.",
-                ephemeral=True,
+                _t(lang, "feature_off"), ephemeral=True
             )
             return
 
         voice_state = interaction.user.voice
         if voice_state is None or voice_state.channel is None:
             await interaction.response.send_message(
-                "Bạn phải đang ở trong một kênh voice đã, rồi gọi lại `/live join`.",
-                ephemeral=True,
+                _t(lang, "not_in_voice"), ephemeral=True
             )
             return
 
@@ -644,8 +934,7 @@ class LiveChatCog(commands.Cog):
         existing = self.sessions.get(interaction.guild.id)
         if existing is not None:
             await interaction.response.send_message(
-                f"Mình đang trò chuyện ở **{existing.voice_channel.name}** rồi. "
-                "Dùng `/live leave` để kết thúc buổi đó trước.",
+                _t(lang, "already_running", channel=existing.voice_channel.name),
                 ephemeral=True,
             )
             return
@@ -653,30 +942,39 @@ class LiveChatCog(commands.Cog):
         # acquire_session + mở WebSocket mất vài giây -> defer trước.
         await interaction.response.defer(thinking=True)
 
+        # Lỗi từ voice_player / live_voice_service viết bằng tiếng Việt: chế độ
+        # tiếng Anh thì chuỗi tiếng Anh không kèm chi tiết, chi tiết vào log.
         try:
             voice_client = await self.voice_player.acquire_session(channel, SESSION_OWNER)
         except VoiceBusyError as exc:
-            await interaction.followup.send(f"Voice của server đang bị chiếm: {exc}")
+            logger.info("[live] Voice đang bị chiếm: %s", exc)
+            await interaction.followup.send(_t(lang, "voice_busy", error=exc))
             return
         except VoicePlayerError as exc:
-            await interaction.followup.send(f"Không vào voice được: {exc}")
+            logger.warning("[live] Không vào voice được: %s", exc)
+            await interaction.followup.send(_t(lang, "voice_failed", error=exc))
             return
 
-        warning = await self._undeafen_if_needed(interaction.guild)
+        warning = await self._undeafen_if_needed(interaction.guild, lang)
 
+        english = lang == LANG_EN
         try:
-            system_prompt = await self._voice_system_prompt(interaction.guild.id)
-            conversation = await self.live_service.open(system_prompt)
+            system_prompt = await self._voice_system_prompt(interaction.guild.id, lang)
+            conversation = await self.live_service.open(
+                system_prompt,
+                # None = giữ LIVE_LANGUAGE_CODE / LIVE_VOICE_NAME như cũ.
+                language_code=config.LIVE_LANGUAGE_CODE_EN if english else None,
+                voice_name=config.LIVE_VOICE_NAME_EN if english else None,
+            )
         except LiveVoiceError as exc:
+            logger.warning("[live] Không mở được session Live API: %s", exc)
             await self.voice_player.release_session(interaction.guild, SESSION_OWNER)
-            await interaction.followup.send(f"Không mở được buổi trò chuyện: {exc}")
+            await interaction.followup.send(_t(lang, "open_failed", error=exc))
             return
         except Exception:
             logger.exception("[live] Lỗi không lường trước khi mở session Live API")
             await self.voice_player.release_session(interaction.guild, SESSION_OWNER)
-            await interaction.followup.send(
-                "Có lỗi không lường trước khi kết nối tới Gemini Live, thử lại sau nhé."
-            )
+            await interaction.followup.send(_t(lang, "open_unexpected"))
             return
 
         session = LiveSession(
@@ -686,6 +984,7 @@ class LiveChatCog(commands.Cog):
             interaction.channel,
             interaction.user,
             conversation,
+            lang=lang,
         )
         self.sessions[interaction.guild.id] = session
 
@@ -694,42 +993,39 @@ class LiveChatCog(commands.Cog):
         except Exception:
             logger.exception("[live] Lỗi khi khởi động buổi trò chuyện")
             await self.end_session(
-                interaction.guild, reason="lỗi khi khởi động", announce=False
+                interaction.guild,
+                reason=session.t("reason_start_failed"),
+                announce=False,
             )
-            await interaction.followup.send("Không khởi động được buổi trò chuyện, thử lại nhé.")
+            await interaction.followup.send(session.t("start_failed"))
             return
 
         limits = []
         if config.LIVE_IDLE_TIMEOUT_SECONDS > 0:
-            limits.append(f"im lặng {config.LIVE_IDLE_TIMEOUT_SECONDS:.0f}s")
+            limits.append(session.t("limit_idle", seconds=config.LIVE_IDLE_TIMEOUT_SECONDS))
         if config.LIVE_MAX_SESSION_MINUTES > 0:
-            limits.append(f"quá {config.LIVE_MAX_SESSION_MINUTES:.0f} phút")
-        limits.append("kênh không còn ai")
+            limits.append(session.t("limit_max", minutes=config.LIVE_MAX_SESSION_MINUTES))
+        limits.append(session.t("limit_empty"))
 
         # Thông báo CÔNG KHAI (không ephemeral) — xem mục quyền riêng tư ở
         # đầu file. Người trong kênh có quyền biết chuyện gì đang xảy ra.
-        message = (
-            f"🎙️ **Mình vào {channel.mention} trò chuyện rồi, nói chuyện bình thường nhé.**\n"
-            f"• Giọng nói trong kênh được gửi tới Gemini (`{self.live_service.model}`) "
-            "để mình nghe và trả lời. Mình **không ghi âm, không lưu lại**.\n"
-            "• Phiên âm sẽ hiện ở kênh này để mọi người thấy mình đang nghe gì.\n"
-            "• **Bất kỳ ai** trong kênh đều có thể dừng bằng `/live leave`"
-            + (
-                f", hoặc nói thẳng \"**{config.LIVE_STOP_KEYWORDS[0]}**\".\n"
+        lines = [
+            session.t("join_header", channel=channel.mention),
+            session.t("join_privacy", model=self.live_service.model),
+            session.t("join_transcript"),
+            (
+                session.t("join_stop_keyword", keyword=config.LIVE_STOP_KEYWORDS[0])
                 if config.LIVE_STOP_KEYWORDS
-                else ".\n"
-            )
-            + (
-                "• Trong lúc mình đang nói thì mình **không nghe** (tránh chồng "
-                "tiếng khi nhiều người nói cùng lúc) — mình nói xong sẽ nghe lại ngay.\n"
-                if config.LIVE_HALF_DUPLEX
-                else "• Có thể ngắt lời mình giữa câu.\n"
-            )
-            + f"• Tự rời khi: {', '.join(limits)}."
-        )
+                else session.t("join_stop")
+            ),
+            session.t(
+                "join_half_duplex_on" if config.LIVE_HALF_DUPLEX else "join_half_duplex_off"
+            ),
+            session.t("join_limits", limits=", ".join(limits)),
+        ]
         if warning:
-            message += f"\n{warning}"
-        await interaction.followup.send(message)
+            lines.append(warning)
+        await interaction.followup.send("\n".join(lines))
 
     @live.command(name="leave", description="Kết thúc buổi trò chuyện voice")
     async def live_leave(self, interaction: discord.Interaction) -> None:
@@ -741,8 +1037,9 @@ class LiveChatCog(commands.Cog):
 
         session = self.sessions.get(interaction.guild.id)
         if session is None:
+            lang = await self._lang_for(interaction.guild.id)
             await interaction.response.send_message(
-                "Hiện không có buổi trò chuyện nào đang chạy.", ephemeral=True
+                _t(lang, "no_session"), ephemeral=True
             )
             return
 
@@ -751,13 +1048,11 @@ class LiveChatCog(commands.Cog):
         await interaction.response.defer()
         await self.end_session(
             interaction.guild,
-            reason=f"{interaction.user.display_name} gọi /live leave",
+            reason=session.t("reason_leave", name=interaction.user.display_name),
             announce=False,
         )
         minutes = (time.monotonic() - session.started_at) / 60
-        await interaction.followup.send(
-            f"👋 Xong, mình ra. Buổi vừa rồi dài {minutes:.1f} phút."
-        )
+        await interaction.followup.send(session.t("left", minutes=minutes))
 
     @live.command(name="status", description="Buổi trò chuyện voice đang chạy thế nào")
     async def live_status(self, interaction: discord.Interaction) -> None:
@@ -769,45 +1064,57 @@ class LiveChatCog(commands.Cog):
 
         session = self.sessions.get(interaction.guild.id)
         if session is None:
+            lang = await self._lang_for(interaction.guild.id)
             await interaction.response.send_message(
-                "Không có buổi nào đang chạy. Vào voice rồi gõ `/live join` để bắt đầu.",
-                ephemeral=True,
+                _t(lang, "status_no_session"), ephemeral=True
             )
             return
 
+        t = session.t
         usage = session.conversation.usage
         now = time.monotonic()
         lines = [
-            f"**Kênh:** {session.voice_channel.mention}",
-            f"**Model:** `{self.live_service.model}`",
-            f"**Đã chạy:** {(now - session.started_at) / 60:.1f} phút",
-            f"**Lần cuối có người nói:** {now - session.last_voice_at:.0f}s trước",
-            f"**Số người bot từng nghe thấy:** {len(session.sink.speakers)}",
-            f"**Token:** {usage.total_tokens} (vào {usage.prompt_tokens} / ra {usage.response_tokens})",
-            f"**Nối lại session:** {usage.reconnects} lần",
+            t("status_channel", channel=session.voice_channel.mention),
+            t("status_language"),
+            t("status_model", model=self.live_service.model),
+            t("status_elapsed", minutes=(now - session.started_at) / 60),
+            t("status_last_voice", seconds=now - session.last_voice_at),
+            t("status_speakers", count=len(session.sink.speakers)),
+            t(
+                "status_tokens",
+                total=usage.total_tokens,
+                prompt=usage.prompt_tokens,
+                response=usage.response_tokens,
+            ),
+            t("status_reconnects", count=usage.reconnects),
             # Chỉ hiện khi đã phải đổi key — đây là dấu hiệu key chính hết
             # quota/bị lỗi, đáng để người dùng biết (và cũng giải thích vì sao
             # bot "quên" ngữ cảnh giữa buổi).
             *(
-                [f"**Đổi key dự phòng:** {usage.key_switches} lần"]
+                [t("status_key_switches", count=usage.key_switches)]
                 if usage.key_switches
                 else []
             ),
-            f"**Audio chờ phát:** {session.source.pending_bytes} byte",
-            f"**Frame bỏ (uplink nghẽn):** {usage.dropped_frames}",
+            t("status_pending", count=session.source.pending_bytes),
+            t("status_dropped", count=usage.dropped_frames),
             (
-                "**Bán song công:** BẬT — "
-                f"đã bỏ {session.muted_frames * 0.02:.0f}s tiếng trong lúc bot nói, "
-                f"mở tai lại {session.resumed_count} lần"
+                t(
+                    "status_half_on",
+                    seconds=session.muted_frames * 0.02,
+                    count=session.resumed_count,
+                )
                 if config.LIVE_HALF_DUPLEX
-                else "**Bán song công:** TẮT (ngắt lời được, nhưng kênh đông sẽ bị chồng tiếng)"
+                else t("status_half_off")
             ),
-            "**Đang nghe:** "
-            + ("KHÔNG (bot đang nói)" if session._should_mute_input() else "có"),
+            t(
+                "status_listening_no"
+                if session._should_mute_input()
+                else "status_listening_yes"
+            ),
         ]
         if config.LIVE_STOP_KEYWORDS:
             keywords = ", ".join(f'"{kw}"' for kw in config.LIVE_STOP_KEYWORDS)
-            lines.append(f"**Từ khoá tắt bằng lời nói:** {keywords}")
+            lines.append(t("status_keywords", keywords=keywords))
         await interaction.response.send_message("\n".join(lines), ephemeral=True)
 
     # ------------------------------------------------------------------ listener
@@ -831,11 +1138,11 @@ class LiveChatCog(commands.Cog):
             return
         if after.channel is None:
             await self.end_session(
-                member.guild, reason="bot bị ngắt khỏi kênh voice", announce=True
+                member.guild, reason=session.t("reason_kicked"), announce=True
             )
         elif after.channel != session.voice_channel:
             await self.end_session(
-                member.guild, reason="bot bị chuyển sang kênh khác", announce=True
+                member.guild, reason=session.t("reason_moved"), announce=True
             )
 
 

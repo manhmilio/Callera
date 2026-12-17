@@ -99,6 +99,12 @@ Hoặc **nói thẳng "turn off"** là bot rời kênh, không cần gõ lệnh 
   phải tính năng cho đẹp — mỗi giây trong kênh đều tính token cả hai chiều
   (25 token/giây mỗi chiều).
 - Tắt hẳn ở server: `/toggle_feature ten:live_voice_chat bat:false`.
+- **Chế độ tiếng Anh** (mặc định TẮT): `/toggle_feature ten:live_english bat:true`.
+  Từ lần `/live join` sau, bot **nói và nhắn mọi thứ thuộc `/live` bằng tiếng
+  Anh** (thông báo, phiên âm, `/live status`). Người trong kênh vẫn nói tiếng
+  Việt được, bot hiểu nhưng trả lời bằng tiếng Anh. Persona vẫn giữ nguyên tính
+  cách. Buổi đang chạy không đổi, phải `/live leave` rồi join lại. Từ khoá tắt
+  vẫn là "turn off". Giọng dùng `LIVE_VOICE_NAME_EN` (mặc định `Zephyr`).
 
 > **Quyền riêng tư:** tính năng này gửi giọng nói của người trong kênh tới
 > Google. Vì vậy `/live join` thông báo công khai trong kênh text, ai trong
@@ -222,6 +228,8 @@ Copy `.env.example` thành `.env` rồi điền giá trị thật:
 | `GEMINI_LIVE_MODEL` | Không | Mặc định `gemini-4-live`. Khác: `gemini-3.8-live`. Liệt kê model Live: `GET https://generativelanguage.googleapis.com/v1beta/models?key=...` rồi lọc `bidiGenerateContent` |
 | `LIVE_VOICE_NAME` | Không | Giọng của model, để trống = mặc định (`Zephyr`). **2150 giọng**, 2 họ: tên một từ (`Kore`, `Puck`, `Charon`…, 30 giọng cổ điển) và tên có gạch ngang (thư viện mở rộng, riêng tiếng Việt có **40 giọng** `vi-vn-*` như `vi-vn-assistant-8`, `vi-vn-tutor-5`, `vi-vn-assistant-3`). Liệt kê: `GET https://generativelanguage.googleapis.com/v1beta/voices?type=prebuilt&pageSize=1000&key=...`. KHÔNG dùng tên giọng Chirp 3: HD ở đây |
 | `LIVE_LANGUAGE_CODE` | Không | Mặc định `vi-VN` |
+| `LIVE_VOICE_NAME_EN` | Không | Giọng khi bật chế độ tiếng Anh (`live_english`). Mặc định `Zephyr`. Đừng dùng giọng `vi-vn-*`: sẽ ra tiếng Anh giọng Việt |
+| `LIVE_LANGUAGE_CODE_EN` | Không | Mặc định `en-US`, dùng khi bật `live_english` |
 | `LIVE_IDLE_TIMEOUT_SECONDS` | Không | Mặc định `120`. Không ai nói quá lâu thì bot tự rời. `0` = tắt chốt (không khuyến khích) |
 | `LIVE_MAX_SESSION_MINUTES` | Không | Mặc định `30`. Mỗi buổi dài nhất bao nhiêu phút. `0` = tắt chốt |
 | `LIVE_STOP_KEYWORDS` | Không | Mặc định `turn off`. Từ khoá **nói ra** để bot rời kênh, ngăn cách bằng dấu phẩy. So khớp sau khi bỏ dấu + bỏ ký tự đặc biệt nên `turn off` / `Turn-Off` / `turnoff` đều khớp |
