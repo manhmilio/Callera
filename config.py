@@ -155,6 +155,18 @@ LIVE_VOICE_NAME = os.getenv("LIVE_VOICE_NAME", "")
 
 LIVE_LANGUAGE_CODE = os.getenv("LIVE_LANGUAGE_CODE", "vi-VN")
 
+# Chế độ TIẾNG ANH của /live — bật theo từng server bằng
+# `/toggle_feature ten:live_english bat:true` (mặc định TẮT). Khi bật, bot
+# nói và nhắn tin trong /live hoàn toàn bằng tiếng Anh.
+#
+# Cần giọng RIÊNG: nếu LIVE_VOICE_NAME ở trên là giọng `vi-vn-*` thì đem nó
+# đọc tiếng Anh sẽ ra tiếng Anh giọng Việt. Mặc định `Zephyr` — giọng cổ
+# điển, đa ngôn ngữ (cũng là giọng mặc định của model khi không khai gì).
+# Muốn giọng tiếng Anh chuyên biệt thì chọn một giọng `en-us-*` từ danh sách
+# GET /v1beta/voices ở trên.
+LIVE_VOICE_NAME_EN = os.getenv("LIVE_VOICE_NAME_EN", "") or "Zephyr"
+LIVE_LANGUAGE_CODE_EN = os.getenv("LIVE_LANGUAGE_CODE_EN", "") or "en-US"
+
 # Hai CHỐT CHI PHÍ (không phải tính năng cho đẹp): mỗi giây bot ngồi trong
 # kênh đều tính token cả hai chiều. 0 = tắt chốt, KHÔNG khuyến khích.
 LIVE_IDLE_TIMEOUT_SECONDS = float(os.getenv("LIVE_IDLE_TIMEOUT_SECONDS", "120"))

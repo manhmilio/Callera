@@ -25,7 +25,19 @@ _TABLE = "feature_config"
 DEFAULT_ENABLED = True
 
 
-async def is_feature_enabled(db: aiosqlite.Connection, guild_id: int, feature_name: str) -> bool:
+async def is_feature_enabled(
+    db: aiosqlite.Connection,
+    guild_id: int,
+    feature_name: str,
+    default: bool = DEFAULT_ENABLED,
+) -> bool:
+    """Cờ của guild; chưa cấu hình thì trả `default`.
+
+    `default` mặc định BẬT cho các tính năng cũ. Cờ nào đổi HÀNH VI của một
+    tính năng đang có (vd `live_english` đổi /live sang tiếng Anh) thì phải
+    gọi với `default=False` — nếu không, thêm cờ mới là mọi server đang chạy
+    bị đổi hành vi ngay mà không ai bật.
+    """
     async with db.execute(
         f"SELECT enabled FROM {_TABLE} WHERE guild_id = ? AND feature_name = ?",
         (guild_id, feature_name),
@@ -33,7 +45,7 @@ async def is_feature_enabled(db: aiosqlite.Connection, guild_id: int, feature_na
         row = await cursor.fetchone()
 
     if row is None:
-        return DEFAULT_ENABLED
+        return default
     return bool(row[0])
 
 

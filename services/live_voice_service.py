@@ -447,10 +447,25 @@ class GeminiLiveService:
             prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice_name)
         )
 
-    def build_config(self, system_prompt: str) -> types.LiveConnectConfig:
-        speech_config = types.SpeechConfig(language_code=self.language_code)
-        if self.voice_name:
-            speech_config.voice_config = self._voice_config(self.voice_name)
+    def build_config(
+        self,
+        system_prompt: str,
+        *,
+        language_code: str | None = None,
+        voice_name: str | None = None,
+    ) -> types.LiveConnectConfig:
+        """Config cho một buổi.
+
+        `language_code` / `voice_name` cho phép từng buổi chọn khác mặc định
+        của service (vd chế độ tiếng Anh của cogs/live_chat.py). None = dùng
+        giá trị lúc khởi tạo service.
+        """
+        speech_config = types.SpeechConfig(
+            language_code=language_code or self.language_code
+        )
+        chosen_voice = voice_name or self.voice_name
+        if chosen_voice:
+            speech_config.voice_config = self._voice_config(chosen_voice)
 
         return types.LiveConnectConfig(
             response_modalities=["AUDIO"],
@@ -478,7 +493,13 @@ class GeminiLiveService:
             session_resumption=types.SessionResumptionConfig(),
         )
 
-    async def open(self, system_prompt: str) -> LiveConversation:
+    async def open(
+        self,
+        system_prompt: str,
+        *,
+        language_code: str | None = None,
+        voice_name: str | None = None,
+    ) -> LiveConversation:
         """Mở một buổi mới và chạy nền. Ném LiveVoiceError nếu chưa cấu hình."""
         if not self.is_configured():
             raise LiveVoiceError(
@@ -486,7 +507,11 @@ class GeminiLiveService:
             )
 
         conversation = LiveConversation(
-            self._get_clients(), self.model, self.build_config(system_prompt)
+            self._get_clients(),
+            self.model,
+            self.build_config(
+                system_prompt, language_code=language_code, voice_name=voice_name
+            ),
         )
         await conversation.start()
         return conversation
