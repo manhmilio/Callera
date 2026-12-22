@@ -84,6 +84,10 @@ chào một câu rồi rời kênh, không cần gõ lệnh. **Không có từ k
 tự hiểu ý câu nói rồi gọi hàm `end_live_session`. Bảo im tạm, bảo tắt nhạc hay
 nói đùa thì bot không rời. Tắt bằng `LIVE_SMART_STOP=false`.
 
+Bật `LIVE_WEB_SEARCH=true` thì bot **tự tra Google** khi được hỏi tin mới, giá
+cả, tỉ số, thời tiết… và in câu đã tra vào phiên âm (`🔎 tra Google: …`). Cần
+key có billing: key free tier không có hạn mức Google Search.
+
 - Nghe **tất cả** người trong kênh (trộn thành một dòng audio), **bỏ audio của
   bot khác** nên nhạc từ bot `m!play` không lọt vào.
 - Dùng chung persona với `/ask` (đổi bằng `/personality`), cộng thêm hướng dẫn
@@ -235,6 +239,7 @@ Copy `.env.example` thành `.env` rồi điền giá trị thật:
 | `LIVE_IDLE_TIMEOUT_SECONDS` | Không | Mặc định `120`. Không ai nói quá lâu thì bot tự rời. `0` = tắt chốt (không khuyến khích) |
 | `LIVE_MAX_SESSION_MINUTES` | Không | Mặc định `30`. Mỗi buổi dài nhất bao nhiêu phút. `0` = tắt chốt |
 | `LIVE_SMART_STOP` | Không | Mặc định `true`. Bảo bot nghỉ bằng lời (nói kiểu gì cũng được) là bot tự hiểu và rời kênh, không có từ khoá cứng. `false` = chỉ dừng bằng `/live leave` |
+| `LIVE_WEB_SEARCH` | Không | Mặc định `false`. `true` = bot tự tra Google khi được hỏi tin mới, giá cả, tỉ số… (chậm hơn 1–3 giây, câu tra hiện trong phiên âm). **Cần key có billing:** key free tier bật lên là `/live join` báo hết quota ngay |
 | `LIVE_HALF_DUPLEX` | Không | Mặc định `true` — lúc bot nói thì không nghe (chống chồng tiếng ở kênh đông). `false` để ngắt lời bot được |
 
 *Cần ít nhất 1 trong 3 API key ảnh, không bắt buộc phải có đủ cả 3.

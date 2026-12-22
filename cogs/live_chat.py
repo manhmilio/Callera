@@ -105,28 +105,46 @@ HALF_DUPLEX_MAX_MUTE_SECONDS = 60.0
 # thì không được vì model chỉ trả AUDIO: tag sẽ bị đọc to ra loa.
 END_SESSION_TOOL = "end_live_session"
 
-END_SESSION_TOOLS = [
-    genai_types.Tool(
-        function_declarations=[
-            genai_types.FunctionDeclaration(
-                name=END_SESSION_TOOL,
-                description=(
-                    "Leave the voice channel and end this voice chat for good. "
-                    "Call it ONLY when someone in the channel clearly wants YOU "
-                    "to leave, stop the conversation, or turn yourself off, in "
-                    "any language or wording (for example: 'okay bye, you can go "
-                    "now', 'thôi nghỉ đi', 'tắt bot đi', 'turn off', 'get out of "
-                    "the channel'). Do NOT call it when they only want you to be "
-                    "quiet for a moment, ask to stop something else (music, a "
-                    "video, a game, another person), say goodbye to each other "
-                    "but not to you, or are just joking or quoting someone. If "
-                    "you are not sure, ask one short question instead. Say one "
-                    "very short goodbye BEFORE calling it."
-                ),
-            )
-        ]
-    )
-]
+END_SESSION_TOOL_DECL = genai_types.Tool(
+    function_declarations=[
+        genai_types.FunctionDeclaration(
+            name=END_SESSION_TOOL,
+            description=(
+                "Leave the voice channel and end this voice chat for good. "
+                "Call it ONLY when someone in the channel clearly wants YOU "
+                "to leave, stop the conversation, or turn yourself off, in "
+                "any language or wording (for example: 'okay bye, you can go "
+                "now', 'thôi nghỉ đi', 'tắt bot đi', 'turn off', 'get out of "
+                "the channel'). Do NOT call it when they only want you to be "
+                "quiet for a moment, ask to stop something else (music, a "
+                "video, a game, another person), say goodbye to each other "
+                "but not to you, or are just joking or quoting someone. If "
+                "you are not sure, ask one short question instead. Say one "
+                "very short goodbye BEFORE calling it."
+            ),
+        )
+    ]
+)
+
+# ------------------------------------------------------------------------------
+# TRA GOOGLE (config.LIVE_WEB_SEARCH)
+# ------------------------------------------------------------------------------
+# Công cụ có sẵn của Gemini: Google tự tìm ở phía server rồi đưa kết quả cho
+# model, bot không phải làm gì. Chỉ in ra kênh text là model vừa tra gì
+# (LiveEventType.SEARCH) — cùng lý do in phiên âm: mọi thứ bot làm với lời
+# người trong kênh phải nhìn thấy được.
+GOOGLE_SEARCH_TOOL = genai_types.Tool(google_search=genai_types.GoogleSearch())
+
+
+def _live_tools() -> list[genai_types.Tool] | None:
+    """Các công cụ gửi lên Live API lúc mở buổi, theo cờ trong config."""
+    tools = []
+    if config.LIVE_SMART_STOP:
+        tools.append(END_SESSION_TOOL_DECL)
+    if config.LIVE_WEB_SEARCH:
+        tools.append(GOOGLE_SEARCH_TOOL)
+    return tools or None
+
 
 # Model gọi hàm xong thì chờ nó nói nốt câu tạm biệt rồi mới rời, nhưng
 # không chờ quá ngưỡng này — người ta vừa bảo nghỉ, ngồi lì là sai.
@@ -157,6 +175,13 @@ VOICE_STOP_RULE = f"""\
   được) thì chào tạm biệt MỘT câu thật ngắn rồi gọi hàm `{END_SESSION_TOOL}`.
   Chỉ bảo im tạm, bảo tắt nhạc hay tắt thứ khác, hoặc đùa giỡn thì KHÔNG gọi.
   Không chắc thì hỏi lại một câu ngắn.
+"""
+
+# Chỉ thêm vào prompt khi bật config.LIVE_WEB_SEARCH.
+VOICE_SEARCH_RULE = """\
+- Hỏi chuyện MỚI hoặc hay thay đổi (tin tức, giá cả, tỉ số, thời tiết, lịch,
+  ngày giờ hiện tại...) thì tra Google rồi mới trả lời, đừng đoán. Nói lại kết
+  quả NGẮN gọn bằng lời của mày: không đọc link, không đọc tên trang web.
 """
 
 # ------------------------------------------------------------------------------
@@ -209,6 +234,13 @@ be quiet for a moment, ask to stop the music or something else, or are \
 joking. If you are not sure, ask one short question.
 """
 
+VOICE_SEARCH_RULE_EN = """\
+- For anything RECENT or that changes over time (news, prices, scores, \
+weather, schedules, today's date...), search Google before answering instead \
+of guessing. Retell the result BRIEFLY in your own words: do not read out \
+links or website names.
+"""
+
 # Mọi tin nhắn /live gửi vào Discord, theo ngôn ngữ của buổi. Thêm chuỗi mới
 # thì thêm vào CẢ HAI — scratch test kiểm tra hai bên đủ cùng bộ key.
 # Log (logger.*) cố ý KHÔNG nằm ở đây: log là cho người vận hành, giữ tiếng
@@ -247,6 +279,10 @@ MESSAGES: dict[str, dict[str, str]] = {
             "và trả lời. Mình **không ghi âm, không lưu lại**."
         ),
         "join_transcript": "• Phiên âm sẽ hiện ở kênh này để mọi người thấy mình đang nghe gì.",
+        "join_search": (
+            "• Hỏi tin mới, giá cả, tỉ số... thì mình **tra Google** rồi trả lời "
+            "(chậm hơn vài giây). Mình tra gì cũng hiện ở đây."
+        ),
         "join_stop": "• **Bất kỳ ai** trong kênh đều có thể dừng bằng `/live leave`.",
         "join_stop_voice": (
             "• **Bất kỳ ai** trong kênh đều có thể dừng bằng `/live leave`, "
@@ -264,6 +300,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         # --- trong buổi ---
         "transcript_heard": "🗣️ **nghe được:** {text}",
         "transcript_said": "🤖 **Callera:** {text}",
+        "transcript_search": "🔎 **tra Google:** {text}",
         "dave_failed": (
             "Tầng mã hoá voice của Discord không hồi lại được nên mình phải "
             "dừng buổi trò chuyện. Thử `/live join` lại nhé."
@@ -313,6 +350,8 @@ MESSAGES: dict[str, dict[str, str]] = {
         "status_listening_yes": "**Đang nghe:** có",
         "status_voice_stop_on": "**Tắt bằng lời nói:** BẬT (mình tự hiểu khi được bảo nghỉ)",
         "status_voice_stop_off": "**Tắt bằng lời nói:** TẮT (chỉ `/live leave`)",
+        "status_search_on": "**Tra Google:** BẬT — đã tra {count} lần",
+        "status_search_off": "**Tra Google:** TẮT",
     },
     LANG_EN: {
         "feature_off": (
@@ -351,6 +390,10 @@ MESSAGES: dict[str, dict[str, str]] = {
             "and reply. I **don't record or store** anything."
         ),
         "join_transcript": "• A transcript will appear in this channel so everyone can see what I hear.",
+        "join_search": (
+            "• For news, prices, scores and the like I'll **search Google** first "
+            "(a few seconds slower). Every search shows up here."
+        ),
         "join_stop": "• **Anyone** in the channel can stop me with `/live leave`.",
         "join_stop_voice": (
             "• **Anyone** in the channel can stop me with `/live leave`, "
@@ -367,6 +410,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "limit_empty": "the channel is empty",
         "transcript_heard": "🗣️ **Heard:** {text}",
         "transcript_said": "🤖 **Callera:** {text}",
+        "transcript_search": "🔎 **Searched Google:** {text}",
         "dave_failed": (
             "Discord's voice encryption layer couldn't recover, so I had to end "
             "the conversation. Try `/live join` again."
@@ -414,6 +458,8 @@ MESSAGES: dict[str, dict[str, str]] = {
         "status_listening_yes": "**Listening:** yes",
         "status_voice_stop_on": "**Stop by voice:** ON (I'll leave when asked to)",
         "status_voice_stop_off": "**Stop by voice:** OFF (`/live leave` only)",
+        "status_search_on": "**Google Search:** ON — searched {count} times",
+        "status_search_off": "**Google Search:** OFF",
     },
 }
 
@@ -511,6 +557,9 @@ class LiveSession:
         self._stopped = False
         self._user_text: list[str] = []
         self._bot_text: list[str] = []
+        # Câu model đã tra Google trong lượt này (in kèm phiên âm).
+        self._search_queries: list[str] = []
+        self.search_count = 0
 
     def t(self, key: str, **kwargs) -> str:
         """Chuỗi hiển thị theo ngôn ngữ của buổi này."""
@@ -709,6 +758,14 @@ class LiveSession:
             elif event.type is LiveEventType.TOOL_CALL:
                 await self._handle_tool_call(event)
 
+            elif event.type is LiveEventType.SEARCH:
+                # grounding_metadata có thể về nhiều lần trong một lượt với
+                # cùng câu tìm — chỉ đếm và in một lần.
+                if event.text not in self._search_queries:
+                    self._search_queries.append(event.text)
+                    self.search_count += 1
+                    logger.info("[live] Model tra Google: %r", event.text)
+
             elif event.type is LiveEventType.BOT_TEXT:
                 self._bot_text.append(event.text)
 
@@ -819,9 +876,11 @@ class LiveSession:
         """In phiên âm một lượt hội thoại ra kênh text (nếu có gì để in)."""
         heard = "".join(self._user_text).strip()
         said = "".join(self._bot_text).strip()
+        searched = "; ".join(self._search_queries)
         self._user_text.clear()
         self._bot_text.clear()
-        if not heard and not said:
+        self._search_queries.clear()
+        if not heard and not said and not searched:
             return
 
         lines = []
@@ -829,6 +888,8 @@ class LiveSession:
             lines.append(
                 self.t("transcript_heard", text=heard[: MAX_TRANSCRIPT_CHARS // 2])
             )
+        if searched:
+            lines.append(self.t("transcript_search", text=searched[:300]))
         if said:
             lines.append(
                 self.t("transcript_said", text=said[: MAX_TRANSCRIPT_CHARS // 2])
@@ -941,10 +1002,19 @@ class LiveChatCog(commands.Cog):
             key = await personality_cog.get_current_persona_key(guild_id)
         persona_prompt = get_persona(key)["system_prompt"]
         if lang == LANG_EN:
-            prompt = VOICE_LANGUAGE_PREFIX_EN + persona_prompt + VOICE_STYLE_SUFFIX_EN
-            return prompt + (VOICE_STOP_RULE_EN if config.LIVE_SMART_STOP else "")
-        prompt = persona_prompt + VOICE_STYLE_SUFFIX
-        return prompt + (VOICE_STOP_RULE if config.LIVE_SMART_STOP else "")
+            return (
+                VOICE_LANGUAGE_PREFIX_EN
+                + persona_prompt
+                + VOICE_STYLE_SUFFIX_EN
+                + (VOICE_STOP_RULE_EN if config.LIVE_SMART_STOP else "")
+                + (VOICE_SEARCH_RULE_EN if config.LIVE_WEB_SEARCH else "")
+            )
+        return (
+            persona_prompt
+            + VOICE_STYLE_SUFFIX
+            + (VOICE_STOP_RULE if config.LIVE_SMART_STOP else "")
+            + (VOICE_SEARCH_RULE if config.LIVE_WEB_SEARCH else "")
+        )
 
     async def _undeafen_if_needed(self, guild: discord.Guild, lang: str) -> str | None:
         """Bot bị server-deafen là nhận 0 packet, không liên quan gì DAVE.
@@ -1049,7 +1119,7 @@ class LiveChatCog(commands.Cog):
                 # None = giữ LIVE_LANGUAGE_CODE / LIVE_VOICE_NAME như cũ.
                 language_code=config.LIVE_LANGUAGE_CODE_EN if english else None,
                 voice_name=config.LIVE_VOICE_NAME_EN if english else None,
-                tools=END_SESSION_TOOLS if config.LIVE_SMART_STOP else None,
+                tools=_live_tools(),
             )
         except LiveVoiceError as exc:
             logger.warning("[live] Không mở được session Live API: %s", exc)
@@ -1098,6 +1168,7 @@ class LiveChatCog(commands.Cog):
             session.t("join_header", channel=channel.mention),
             session.t("join_privacy", model=self.live_service.model),
             session.t("join_transcript"),
+            *([session.t("join_search")] if config.LIVE_WEB_SEARCH else []),
             session.t("join_stop_voice" if config.LIVE_SMART_STOP else "join_stop"),
             session.t(
                 "join_half_duplex_on" if config.LIVE_HALF_DUPLEX else "join_half_duplex_off"
@@ -1196,6 +1267,11 @@ class LiveChatCog(commands.Cog):
                 "status_voice_stop_on"
                 if config.LIVE_SMART_STOP
                 else "status_voice_stop_off"
+            ),
+            (
+                t("status_search_on", count=session.search_count)
+                if config.LIVE_WEB_SEARCH
+                else t("status_search_off")
             ),
         ]
         await interaction.response.send_message("\n".join(lines), ephemeral=True)

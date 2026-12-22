@@ -183,6 +183,21 @@ LIVE_SMART_STOP = os.getenv("LIVE_SMART_STOP", "true").strip().lower() not in (
     "off",
 )
 
+# TRA GOOGLE trong /live: model tự quyết khi nào cần tìm (tin tức, giá cả, tỉ
+# số, thời tiết...). Google chạy ở phía server, bot không phải làm gì thêm.
+# Mỗi lần tìm bot im thêm 1-3 giây; tier trả phí tính tiền theo lượt tìm.
+#
+# MẶC ĐỊNH TẮT, vì đo thật 22/12/2026: key free tier hết/không có hạn mức
+# Google Search. Gắn tool này vào là Live API trả 1011 "exceeded your current
+# quota" NGAY LÚC MỞ BUỔI với mọi key -> `/live join` hỏng hẳn, trong khi cùng
+# key đó không gắn search thì chạy bình thường. Chỉ bật khi key có billing.
+LIVE_WEB_SEARCH = os.getenv("LIVE_WEB_SEARCH", "false").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+    "on",
+)
+
 # BÁN SONG CÔNG (half-duplex): trong lúc bot đang nói thì KHÔNG gửi tiếng
 # trong kênh lên API, xong mới nghe lại.
 #
