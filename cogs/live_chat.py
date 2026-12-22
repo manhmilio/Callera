@@ -35,7 +35,9 @@ QUYỀN RIÊNG TƯ — CHỦ Ý THIẾT KẾ, KHÔNG PHẢI THỦ TỤC
 
 Tính năng này gửi giọng nói của người trong kênh ra server Google. Vì vậy:
 - `/live join` thông báo CÔNG KHAI trong kênh text, không lặng lẽ.
-- `/live leave` ai trong kênh cũng gọi được, không cần là người bật.
+- `/live leave` ai trong kênh cũng gọi được, không cần là người bật. Bảo
+  bot nghỉ bằng lời cũng được (`config.LIVE_SMART_STOP`): model tự hiểu ý và
+  gọi hàm `end_live_session`, không so khớp từ khoá nào cả.
 - Phiên âm hai chiều được in ra kênh text, để "bot đang nghe gì" là chuyện
   nhìn thấy được.
 - Không ghi file audio. Không lưu nội dung hội thoại vào DB.
@@ -48,12 +50,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import re
 import time
 
 import discord
 from discord import app_commands
 from discord.ext import commands
+from google.genai import types as genai_types
 
 import config
 from data.personas import DEFAULT_PERSONA, get_persona
@@ -66,7 +68,6 @@ from services.live_audio import (
 )
 from services.live_voice_service import LiveEventType, LiveVoiceError
 from services.voice_player import VoiceBusyError, VoicePlayerError
-from utils.text import normalize_text
 
 logger = logging.getLogger(__name__)
 
@@ -95,9 +96,42 @@ HALF_DUPLEX_TAIL_SECONDS = 0.4
 # là tự mở tai lại, kèm log cảnh báo.
 HALF_DUPLEX_MAX_MUTE_SECONDS = 60.0
 
-# Phiên âm về theo từng mảnh nhỏ ("turn" rồi "off"), nên phải so khớp từ khoá
-# trên một cửa sổ trượt chứ không phải từng mảnh rời.
-RECENT_SPEECH_CHARS = 200
+# ------------------------------------------------------------------------------
+# TẮT BOT BẰNG LỜI NÓI (config.LIVE_SMART_STOP)
+# ------------------------------------------------------------------------------
+# KHÔNG so khớp từ khoá: model nghe cả câu, tự hiểu là người ta muốn bot rời
+# kênh hay không, rồi GỌI HÀM này. Lời gọi hàm về thành một message riêng có
+# cấu trúc (`tool_call`), không lẫn vào giọng nói — chèn tag vào câu trả lời
+# thì không được vì model chỉ trả AUDIO: tag sẽ bị đọc to ra loa.
+END_SESSION_TOOL = "end_live_session"
+
+END_SESSION_TOOLS = [
+    genai_types.Tool(
+        function_declarations=[
+            genai_types.FunctionDeclaration(
+                name=END_SESSION_TOOL,
+                description=(
+                    "Leave the voice channel and end this voice chat for good. "
+                    "Call it ONLY when someone in the channel clearly wants YOU "
+                    "to leave, stop the conversation, or turn yourself off, in "
+                    "any language or wording (for example: 'okay bye, you can go "
+                    "now', 'thôi nghỉ đi', 'tắt bot đi', 'turn off', 'get out of "
+                    "the channel'). Do NOT call it when they only want you to be "
+                    "quiet for a moment, ask to stop something else (music, a "
+                    "video, a game, another person), say goodbye to each other "
+                    "but not to you, or are just joking or quoting someone. If "
+                    "you are not sure, ask one short question instead. Say one "
+                    "very short goodbye BEFORE calling it."
+                ),
+            )
+        ]
+    )
+]
+
+# Model gọi hàm xong thì chờ nó nói nốt câu tạm biệt rồi mới rời, nhưng
+# không chờ quá ngưỡng này — người ta vừa bảo nghỉ, ngồi lì là sai.
+GOODBYE_MAX_SECONDS = 8.0
+GOODBYE_POLL_SECONDS = 0.1
 
 # Cắt phiên âm trước khi gửi: embed/message của Discord tối đa 2000 ký tự.
 MAX_TRANSCRIPT_CHARS = 1800
@@ -115,8 +149,14 @@ VOICE_STYLE_SUFFIX = """
   dòng âm thanh nên không phân biệt được ai đang nói. Đừng đoán bừa tên người.
 - Nghe không rõ thì hỏi lại, đừng tự bịa ra nội dung.
 - Không ai nói với mày thì IM LẶNG, đừng tự bắt chuyện.
-- Ai nói "turn off" là họ muốn mày rời kênh, không phải câu hỏi: chỉ chào tạm
-  biệt một câu thật ngắn rồi thôi.
+"""
+
+# Chỉ thêm vào prompt khi bật config.LIVE_SMART_STOP (lúc đó mới có hàm).
+VOICE_STOP_RULE = f"""\
+- Ai muốn mày RỜI KÊNH / tắt mày / kết thúc buổi (nói kiểu gì, tiếng gì cũng
+  được) thì chào tạm biệt MỘT câu thật ngắn rồi gọi hàm `{END_SESSION_TOOL}`.
+  Chỉ bảo im tạm, bảo tắt nhạc hay tắt thứ khác, hoặc đùa giỡn thì KHÔNG gọi.
+  Không chắc thì hỏi lại một câu ngắn.
 """
 
 # ------------------------------------------------------------------------------
@@ -159,8 +199,14 @@ say is read out loud.
 stream, so you cannot tell who is speaking. Do not guess names.
 - If you did not hear clearly, ask again instead of making things up.
 - If nobody is talking to you, stay SILENT. Do not start conversations.
-- If someone says "turn off", they want you to leave the channel, it is not \
-a question: just say a very short goodbye.
+"""
+
+VOICE_STOP_RULE_EN = f"""\
+- If someone wants you to LEAVE the channel, turn yourself off or end the \
+session (any wording, any language), say ONE very short goodbye, then call \
+the `{END_SESSION_TOOL}` function. Do NOT call it when they only want you to \
+be quiet for a moment, ask to stop the music or something else, or are \
+joking. If you are not sure, ask one short question.
 """
 
 # Mọi tin nhắn /live gửi vào Discord, theo ngôn ngữ của buổi. Thêm chuỗi mới
@@ -202,9 +248,9 @@ MESSAGES: dict[str, dict[str, str]] = {
         ),
         "join_transcript": "• Phiên âm sẽ hiện ở kênh này để mọi người thấy mình đang nghe gì.",
         "join_stop": "• **Bất kỳ ai** trong kênh đều có thể dừng bằng `/live leave`.",
-        "join_stop_keyword": (
+        "join_stop_voice": (
             "• **Bất kỳ ai** trong kênh đều có thể dừng bằng `/live leave`, "
-            'hoặc nói thẳng "**{keyword}**".'
+            'hoặc cứ bảo mình nghỉ (vd "**thôi nghỉ đi Callera**").'
         ),
         "join_half_duplex_on": (
             "• Trong lúc mình đang nói thì mình **không nghe** (tránh chồng tiếng "
@@ -218,7 +264,6 @@ MESSAGES: dict[str, dict[str, str]] = {
         # --- trong buổi ---
         "transcript_heard": "🗣️ **nghe được:** {text}",
         "transcript_said": "🤖 **Callera:** {text}",
-        "keyword_heard": '🛑 Nghe thấy "**{keyword}**" — mình ra nhé.',
         "dave_failed": (
             "Tầng mã hoá voice của Discord không hồi lại được nên mình phải "
             "dừng buổi trò chuyện. Thử `/live join` lại nhé."
@@ -230,7 +275,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "reason_empty": "không còn ai trong kênh voice",
         "reason_idle": "không ai nói trong {seconds:.0f} giây",
         "reason_max": "đã hết {minutes:.0f} phút tối đa mỗi buổi",
-        "reason_keyword": 'có người nói từ khoá "{keyword}"',
+        "reason_voice_stop": "có người bảo mình rời kênh",
         "reason_closed": "{detail}",
         "reason_closed_default": "session đã đóng",
         "reason_leave": "{name} gọi /live leave",
@@ -266,7 +311,8 @@ MESSAGES: dict[str, dict[str, str]] = {
         ),
         "status_listening_no": "**Đang nghe:** KHÔNG (bot đang nói)",
         "status_listening_yes": "**Đang nghe:** có",
-        "status_keywords": "**Từ khoá tắt bằng lời nói:** {keywords}",
+        "status_voice_stop_on": "**Tắt bằng lời nói:** BẬT (mình tự hiểu khi được bảo nghỉ)",
+        "status_voice_stop_off": "**Tắt bằng lời nói:** TẮT (chỉ `/live leave`)",
     },
     LANG_EN: {
         "feature_off": (
@@ -306,9 +352,9 @@ MESSAGES: dict[str, dict[str, str]] = {
         ),
         "join_transcript": "• A transcript will appear in this channel so everyone can see what I hear.",
         "join_stop": "• **Anyone** in the channel can stop me with `/live leave`.",
-        "join_stop_keyword": (
+        "join_stop_voice": (
             "• **Anyone** in the channel can stop me with `/live leave`, "
-            'or just say "**{keyword}**".'
+            'or just tell me to leave (e.g. "**okay Callera, you can go now**").'
         ),
         "join_half_duplex_on": (
             "• While I'm talking I **don't listen** (so people talking over each "
@@ -321,7 +367,6 @@ MESSAGES: dict[str, dict[str, str]] = {
         "limit_empty": "the channel is empty",
         "transcript_heard": "🗣️ **Heard:** {text}",
         "transcript_said": "🤖 **Callera:** {text}",
-        "keyword_heard": '🛑 Heard "**{keyword}**" — leaving now.',
         "dave_failed": (
             "Discord's voice encryption layer couldn't recover, so I had to end "
             "the conversation. Try `/live join` again."
@@ -332,7 +377,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "reason_empty": "nobody is left in the voice channel",
         "reason_idle": "nobody talked for {seconds:.0f} seconds",
         "reason_max": "the {minutes:.0f}-minute session limit was reached",
-        "reason_keyword": 'someone said "{keyword}"',
+        "reason_voice_stop": "someone asked me to leave",
         # `detail` từ live_voice_service là tiếng Việt -> không đưa ra ngoài.
         "reason_closed": "the connection to Gemini Live was closed",
         "reason_closed_default": "the connection to Gemini Live was closed",
@@ -367,7 +412,8 @@ MESSAGES: dict[str, dict[str, str]] = {
         ),
         "status_listening_no": "**Listening:** NO (I'm talking)",
         "status_listening_yes": "**Listening:** yes",
-        "status_keywords": "**Spoken stop keywords:** {keywords}",
+        "status_voice_stop_on": "**Stop by voice:** ON (I'll leave when asked to)",
+        "status_voice_stop_off": "**Stop by voice:** OFF (`/live leave` only)",
     },
 }
 
@@ -377,15 +423,6 @@ def _t(lang: str, key: str, **kwargs) -> str:
     table = MESSAGES.get(lang, MESSAGES[LANG_VI])
     template = table.get(key) or MESSAGES[LANG_VI][key]
     return template.format(**kwargs)
-
-
-def _collapse(text: str) -> str:
-    """Bỏ dấu, viết thường, bỏ mọi ký tự không phải chữ/số.
-
-    Nhờ vậy "turn off", "Turn-off", "turn, off" và cả phiên âm dính liền
-    "turnoff" đều khớp cùng một từ khoá.
-    """
-    return re.sub(r"[^a-z0-9]+", "", normalize_text(text))
 
 
 class _MixSink(voice_recv.AudioSink if voice_recv else object):  # type: ignore[misc]
@@ -462,8 +499,12 @@ class LiveSession:
         self.muted_frames = 0
         self.resumed_count = 0
 
-        # Cửa sổ trượt lời người nói, để so khớp từ khoá tắt.
-        self._recent_speech = ""
+        # --- tắt bằng lời nói (config.LIVE_SMART_STOP) ---
+        # `_leaving`: model đã gọi END_SESSION_TOOL, đang nói nốt câu tạm
+        # biệt. Từ lúc này không nghe nữa, chỉ chờ nói xong rồi rời.
+        self._leaving = False
+        # Đã có audio tạm biệt về SAU khi bắt đầu rời chưa.
+        self._goodbye_started = False
 
         self._tasks: list[asyncio.Task] = []
         self._stopping = asyncio.Lock()
@@ -586,6 +627,11 @@ class LiveSession:
         nhịp, không được ngừng gửi: dòng audio đứt là VAD của model nhận sai
         điểm kết thúc câu). Xong thì mở tai lại sau HALF_DUPLEX_TAIL_SECONDS.
         """
+        if self._leaving:
+            # Đã quyết rời: nghe thêm chỉ làm model bắt đầu lượt mới giữa
+            # câu tạm biệt.
+            return True
+
         if not config.LIVE_HALF_DUPLEX:
             return False
 
@@ -653,12 +699,15 @@ class LiveSession:
             if event.type is LiveEventType.AUDIO:
                 # Mốc "bot bắt đầu nói" của chế độ bán song công.
                 self._bot_turn_active = True
+                if self._leaving:
+                    self._goodbye_started = True
                 self.source.feed(self.resampler.live_to_discord(event.audio))
 
             elif event.type is LiveEventType.USER_TEXT:
                 self._user_text.append(event.text)
-                if await self._check_stop_keyword(event.text):
-                    return
+
+            elif event.type is LiveEventType.TOOL_CALL:
+                await self._handle_tool_call(event)
 
             elif event.type is LiveEventType.BOT_TEXT:
                 self._bot_text.append(event.text)
@@ -676,11 +725,6 @@ class LiveSession:
                 # Hết lượt nói của bot. Chưa mở tai ngay tại đây: audio còn
                 # đang chảy ra loa, `_should_mute_input()` lo phần còn lại.
                 self._bot_turn_active = False
-                # Xoá cửa sổ trượt từ khoá: mọi mảnh phiên âm của một câu nói
-                # đều về TRƯỚC turn_complete của câu đó, nên xoá ở đây không
-                # làm hụt từ khoá — mà tránh được ca "turn" ở lượt này ghép
-                # với "off" ở lượt sau thành báo tắt oan.
-                self._recent_speech = ""
                 await self._flush_transcript()
 
             elif event.type is LiveEventType.RECONNECTED:
@@ -704,34 +748,72 @@ class LiveSession:
                 )
                 return
 
-    async def _check_stop_keyword(self, text: str) -> bool:
-        """Có ai vừa NÓI từ khoá tắt bot không? True = đã kết thúc buổi.
+    async def _handle_tool_call(self, event) -> None:
+        """Model gọi hàm. Hiện chỉ có END_SESSION_TOOL (tắt bằng lời nói)."""
+        if event.name != END_SESSION_TOOL:
+            # Hàm BLOCKING: không trả lời là model đứng chờ mãi.
+            logger.warning("[live] Model gọi hàm lạ %r — trả lỗi.", event.name)
+            await self.conversation.send_tool_response(
+                event.call_id, event.name, {"error": f"unknown function {event.name}"}
+            )
+            return
+        if self._leaving:
+            return  # gọi lặp lại trong lúc đang chào tạm biệt
 
-        Phiên âm về theo từng mảnh ("turn" rồi " off"), nên phải so khớp trên
-        một cửa sổ trượt chứ không phải từng mảnh rời.
-        """
-        if not config.LIVE_STOP_KEYWORDS:
-            return False
+        self._leaving = True
+        logger.info(
+            "[live] Model gọi %s (args=%s) — rời kênh ở guild %s.",
+            event.name,
+            event.args,
+            self.voice_channel.guild.id,
+        )
 
-        self._recent_speech = (self._recent_speech + " " + text)[-RECENT_SPEECH_CHARS:]
-        collapsed = _collapse(self._recent_speech)
+        # Model gọi hàm TRƯỚC hay SAU câu tạm biệt là tuỳ nó. Audio về theo
+        # đúng thứ tự trên cùng một hàng sự kiện, nên tới đây mà chưa có gì
+        # để phát thì nghĩa là nó chưa chào: trả kết quả để nó nói một câu.
+        already_spoke = self._bot_turn_active or self.source.pending_bytes > 0
+        if not already_spoke:
+            await self.conversation.send_tool_response(
+                event.call_id,
+                event.name,
+                {"result": "ok", "next": "Say one very short goodbye now."},
+            )
 
-        for keyword in config.LIVE_STOP_KEYWORDS:
-            needle = _collapse(keyword)
-            if needle and needle in collapsed:
-                logger.info("[live] Nghe thấy từ khoá tắt %r — kết thúc buổi.", keyword)
-                # Im ngay, đừng nói nốt câu đang nói: người ta vừa bảo tắt.
-                self.source.clear()
-                self._recent_speech = ""
-                await self._announce(self.t("keyword_heard", keyword=keyword))
-                # announce=False: đã tự thông báo ở trên, khỏi gửi 2 tin liền.
-                await self.cog.end_session(
-                    self.voice_channel.guild,
-                    reason=self.t("reason_keyword", keyword=keyword),
-                    announce=False,
+        # Chạy riêng, KHÔNG chờ ở đây: downlink phải chạy tiếp để nhận audio
+        # tạm biệt. Đưa vào _tasks để /live leave giữa chừng cancel được nó.
+        self._tasks.append(
+            asyncio.create_task(
+                self._leave_after_goodbye(already_spoke), name="live-leave"
+            )
+        )
+
+    async def _leave_after_goodbye(self, already_spoke: bool) -> None:
+        """Chờ nói xong câu tạm biệt (tối đa GOODBYE_MAX_SECONDS) rồi rời kênh."""
+        deadline = time.monotonic() + GOODBYE_MAX_SECONDS
+        while time.monotonic() < deadline:
+            if already_spoke:
+                # Audio tạm biệt đã về hết trước lời gọi hàm, chỉ chờ phát xong.
+                done = self.source.pending_bytes == 0
+            else:
+                done = (
+                    self._goodbye_started
+                    and not self._bot_turn_active
+                    and self.source.pending_bytes == 0
                 )
-                return True
-        return False
+            if done:
+                # Đuôi câu còn trong bộ đệm của Discord, đừng cắt ngang.
+                await asyncio.sleep(HALF_DUPLEX_TAIL_SECONDS)
+                break
+            await asyncio.sleep(GOODBYE_POLL_SECONDS)
+        else:
+            logger.info("[live] Chờ câu tạm biệt quá %.0fs — rời luôn.", GOODBYE_MAX_SECONDS)
+
+        await self._flush_transcript()
+        await self.cog.end_session(
+            self.voice_channel.guild,
+            reason=self.t("reason_voice_stop"),
+            announce=True,
+        )
 
     async def _flush_transcript(self) -> None:
         """In phiên âm một lượt hội thoại ra kênh text (nếu có gì để in)."""
@@ -859,8 +941,10 @@ class LiveChatCog(commands.Cog):
             key = await personality_cog.get_current_persona_key(guild_id)
         persona_prompt = get_persona(key)["system_prompt"]
         if lang == LANG_EN:
-            return VOICE_LANGUAGE_PREFIX_EN + persona_prompt + VOICE_STYLE_SUFFIX_EN
-        return persona_prompt + VOICE_STYLE_SUFFIX
+            prompt = VOICE_LANGUAGE_PREFIX_EN + persona_prompt + VOICE_STYLE_SUFFIX_EN
+            return prompt + (VOICE_STOP_RULE_EN if config.LIVE_SMART_STOP else "")
+        prompt = persona_prompt + VOICE_STYLE_SUFFIX
+        return prompt + (VOICE_STOP_RULE if config.LIVE_SMART_STOP else "")
 
     async def _undeafen_if_needed(self, guild: discord.Guild, lang: str) -> str | None:
         """Bot bị server-deafen là nhận 0 packet, không liên quan gì DAVE.
@@ -965,6 +1049,7 @@ class LiveChatCog(commands.Cog):
                 # None = giữ LIVE_LANGUAGE_CODE / LIVE_VOICE_NAME như cũ.
                 language_code=config.LIVE_LANGUAGE_CODE_EN if english else None,
                 voice_name=config.LIVE_VOICE_NAME_EN if english else None,
+                tools=END_SESSION_TOOLS if config.LIVE_SMART_STOP else None,
             )
         except LiveVoiceError as exc:
             logger.warning("[live] Không mở được session Live API: %s", exc)
@@ -1013,11 +1098,7 @@ class LiveChatCog(commands.Cog):
             session.t("join_header", channel=channel.mention),
             session.t("join_privacy", model=self.live_service.model),
             session.t("join_transcript"),
-            (
-                session.t("join_stop_keyword", keyword=config.LIVE_STOP_KEYWORDS[0])
-                if config.LIVE_STOP_KEYWORDS
-                else session.t("join_stop")
-            ),
+            session.t("join_stop_voice" if config.LIVE_SMART_STOP else "join_stop"),
             session.t(
                 "join_half_duplex_on" if config.LIVE_HALF_DUPLEX else "join_half_duplex_off"
             ),
@@ -1111,10 +1192,12 @@ class LiveChatCog(commands.Cog):
                 if session._should_mute_input()
                 else "status_listening_yes"
             ),
+            t(
+                "status_voice_stop_on"
+                if config.LIVE_SMART_STOP
+                else "status_voice_stop_off"
+            ),
         ]
-        if config.LIVE_STOP_KEYWORDS:
-            keywords = ", ".join(f'"{kw}"' for kw in config.LIVE_STOP_KEYWORDS)
-            lines.append(t("status_keywords", keywords=keywords))
         await interaction.response.send_message("\n".join(lines), ephemeral=True)
 
     # ------------------------------------------------------------------ listener

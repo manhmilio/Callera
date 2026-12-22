@@ -33,6 +33,16 @@ HAI THỨ BẮT BUỘC CHO BUỔI DÀI
 
 Nên lớp này tự nối lại khi mất kết nối, và phát `LiveEventType.RECONNECTED`
 để cog biết mà thông báo (hoặc im lặng — chuyện đó là của cog).
+
+==============================================================================
+GỌI HÀM (function calling)
+==============================================================================
+
+Cog có thể khai `tools` lúc `open()`. Model muốn gọi hàm thì lớp này phát
+`LiveEventType.TOOL_CALL` (mỗi hàm một sự kiện); trả kết quả bằng
+`LiveConversation.send_tool_response()`. Hàm mặc định là BLOCKING: model
+đứng chờ kết quả rồi mới nói tiếp, nên hàm nào không định đóng buổi thì
+PHẢI trả lời, không là model ngồi im.
 """
 
 from __future__ import annotations
@@ -75,6 +85,7 @@ class LiveEventType(enum.Enum):
     INTERRUPTED = "interrupted"  # người dùng chen ngang -> phải xoá buffer phát
     TURN_COMPLETE = "turn_complete"
     RECONNECTED = "reconnected"
+    TOOL_CALL = "tool_call"  # model gọi hàm: name / call_id / args
     CLOSED = "closed"  # hết đường, không nối lại được nữa
     ERROR = "error"
 
@@ -85,6 +96,10 @@ class LiveEvent:
     audio: bytes = b""
     text: str = ""
     detail: str = ""
+    # Chỉ dùng cho TOOL_CALL.
+    name: str = ""
+    call_id: str = ""
+    args: dict = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -130,6 +145,8 @@ class LiveConversation:
         self._outgoing: asyncio.Queue[bytes] = asyncio.Queue(maxsize=UPLINK_QUEUE_FRAMES)
         self._events: asyncio.Queue[LiveEvent] = asyncio.Queue()
         self._runner: asyncio.Task | None = None
+        # WebSocket đang mở (None lúc đang nối lại) — để gửi kết quả hàm.
+        self._session = None
         self._resumption_handle: str | None = None
         self._closing = False
         self._go_away = False
@@ -157,6 +174,24 @@ class LiveConversation:
                 self.usage.dropped_frames += 1
             with contextlib.suppress(asyncio.QueueFull):
                 self._outgoing.put_nowait(pcm_16k_mono)
+
+    async def send_tool_response(
+        self, call_id: str, name: str, response: dict
+    ) -> bool:
+        """Trả kết quả một lần gọi hàm. False = không gửi được (đang nối lại/đã đóng)."""
+        session = self._session
+        if self._closing or session is None:
+            return False
+        try:
+            await session.send_tool_response(
+                function_responses=types.FunctionResponse(
+                    id=call_id or None, name=name, response=response
+                )
+            )
+            return True
+        except Exception as exc:
+            logger.warning("[live] Không gửi được kết quả hàm %s: %s", name, exc)
+            return False
 
     async def events(self):
         """Async iterator các `LiveEvent`, kết thúc sau khi phát CLOSED."""
@@ -290,6 +325,7 @@ class LiveConversation:
                 self.usage.reconnects += 1
                 self._emit(LiveEvent(LiveEventType.RECONNECTED))
 
+            self._session = session
             uplink = asyncio.create_task(self._uplink(session), name="live-uplink")
             try:
                 # `session.receive()` của SDK KẾT THÚC SAU MỖI LƯỢT hội thoại,
@@ -317,6 +353,7 @@ class LiveConversation:
                         self._go_away = False
                         break
             finally:
+                self._session = None
                 uplink.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await uplink
@@ -356,6 +393,17 @@ class LiveConversation:
 
             if message.data:
                 self._emit(LiveEvent(LiveEventType.AUDIO, audio=message.data))
+
+            if message.tool_call is not None:
+                for call in message.tool_call.function_calls or []:
+                    self._emit(
+                        LiveEvent(
+                            LiveEventType.TOOL_CALL,
+                            name=call.name or "",
+                            call_id=call.id or "",
+                            args=dict(call.args or {}),
+                        )
+                    )
 
             content = message.server_content
             if content is None:
@@ -453,12 +501,14 @@ class GeminiLiveService:
         *,
         language_code: str | None = None,
         voice_name: str | None = None,
+        tools: list[types.Tool] | None = None,
     ) -> types.LiveConnectConfig:
         """Config cho một buổi.
 
         `language_code` / `voice_name` cho phép từng buổi chọn khác mặc định
         của service (vd chế độ tiếng Anh của cogs/live_chat.py). None = dùng
-        giá trị lúc khởi tạo service.
+        giá trị lúc khởi tạo service. `tools`: hàm cho model gọi (xem mục
+        GỌI HÀM ở đầu file), None = không có.
         """
         speech_config = types.SpeechConfig(
             language_code=language_code or self.language_code
@@ -471,6 +521,7 @@ class GeminiLiveService:
             response_modalities=["AUDIO"],
             system_instruction=system_prompt,
             speech_config=speech_config,
+            tools=tools or None,
             # Phiên âm cả hai chiều: để cog in ra kênh text. Đây cũng là thứ
             # làm "bot đang nghe gì" thành chuyện nhìn thấy được, chứ không
             # phải xảy ra sau lưng mọi người (xem mục 7 của plan).
@@ -499,6 +550,7 @@ class GeminiLiveService:
         *,
         language_code: str | None = None,
         voice_name: str | None = None,
+        tools: list[types.Tool] | None = None,
     ) -> LiveConversation:
         """Mở một buổi mới và chạy nền. Ném LiveVoiceError nếu chưa cấu hình."""
         if not self.is_configured():
@@ -510,7 +562,10 @@ class GeminiLiveService:
             self._get_clients(),
             self.model,
             self.build_config(
-                system_prompt, language_code=language_code, voice_name=voice_name
+                system_prompt,
+                language_code=language_code,
+                voice_name=voice_name,
+                tools=tools,
             ),
         )
         await conversation.start()

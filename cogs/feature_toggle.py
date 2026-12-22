@@ -85,7 +85,8 @@ FEATURE_HINTS = {
             "bằng tiếng Anh** trong buổi trò chuyện voice. Người trong kênh vẫn "
             "nói tiếng Việt được — bot hiểu nhưng trả lời bằng tiếng Anh.\n"
             "Buổi **đang chạy** (nếu có) không đổi: `/live leave` rồi "
-            "`/live join` lại để áp dụng. Từ khoá tắt vẫn là \"turn off\"."
+            "`/live join` lại để áp dụng. Bảo bot nghỉ bằng tiếng Anh hay "
+            "tiếng Việt đều được."
         ),
         False: (
             "Từ lần `/live join` tiếp theo, bot quay về nói tiếng Việt. "

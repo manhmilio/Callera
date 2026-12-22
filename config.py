@@ -172,14 +172,16 @@ LIVE_LANGUAGE_CODE_EN = os.getenv("LIVE_LANGUAGE_CODE_EN", "") or "en-US"
 LIVE_IDLE_TIMEOUT_SECONDS = float(os.getenv("LIVE_IDLE_TIMEOUT_SECONDS", "120"))
 LIVE_MAX_SESSION_MINUTES = float(os.getenv("LIVE_MAX_SESSION_MINUTES", "30"))
 
-# Từ khoá NÓI RA để tắt bot, ngăn cách bằng dấu phẩy. So khớp sau khi bỏ dấu
-# tiếng Việt và bỏ mọi ký tự không phải chữ/số, nên "turn off", "turn-off",
-# "Turn, off" đều khớp.
-LIVE_STOP_KEYWORDS = [
-    kw.strip()
-    for kw in os.getenv("LIVE_STOP_KEYWORDS", "turn off").split(",")
-    if kw.strip()
-]
+# TẮT BOT BẰNG LỜI NÓI: không có từ khoá cứng. Model tự hiểu khi người trong
+# kênh muốn bot rời kênh (nói kiểu gì, tiếng gì cũng được) rồi gọi hàm
+# `end_live_session` (xem cogs/live_chat.py). `false` = chỉ dừng được bằng
+# `/live leave` — dùng khi thấy bot hay tự rời nhầm.
+LIVE_SMART_STOP = os.getenv("LIVE_SMART_STOP", "true").strip().lower() not in (
+    "0",
+    "false",
+    "no",
+    "off",
+)
 
 # BÁN SONG CÔNG (half-duplex): trong lúc bot đang nói thì KHÔNG gửi tiếng
 # trong kênh lên API, xong mới nghe lại.

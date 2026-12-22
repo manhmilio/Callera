@@ -587,13 +587,24 @@ lần sau khi nói xong.
 Đánh đổi phải nói rõ: **mất khả năng ngắt lời (barge-in)**. Đặt
 `LIVE_HALF_DUPLEX=false` thì ngắt lời được, nhưng chỉ nên dùng ở kênh ít người.
 
-**b) Tắt bot bằng lời nói (`config.LIVE_STOP_KEYWORDS`, mặc định `turn off`).**
-Cạm bẫy: phiên âm về theo **từng mảnh nhỏ** — "turn" tới trước, " off" tới
-sau — nên so khớp từng mảnh rời thì không bao giờ khớp. Phải khớp trên một
-**cửa sổ trượt 200 ký tự**, và so sau khi bỏ dấu + bỏ ký tự không phải
-chữ/số (`turn off` / `Turn-Off` / `turnoff` đều khớp). Cửa sổ được xoá mỗi
-`turn_complete` để "turn" ở lượt này không ghép với "off" ở lượt sau thành
-báo tắt oan.
+**b) Tắt bot bằng lời nói (`config.LIVE_SMART_STOP`, mặc định bật).**
+Bản đầu so khớp từ khoá cứng `turn off` trên phiên âm (cửa sổ trượt 200 ký
+tự). Đã **bỏ** (22/12/2026): chỉ đúng một câu là tắt được, nói "thôi nghỉ đi"
+thì bot vẫn ngồi đó.
+
+Bây giờ khai một hàm `end_live_session` cho Live API (function calling). Model
+nghe cả câu, tự hiểu người ta có muốn bot rời kênh không, rồi gọi hàm. Lời gọi
+về thành message `tool_call` riêng, có cấu trúc. **Không chèn tag vào câu trả
+lời** được vì `response_modalities=["AUDIO"]`: tag sẽ bị đọc to ra loa, và chỉ
+thấy được qua phiên âm giọng của chính bot, vốn không đáng tin.
+
+Luồng: model gọi hàm → bot ngừng nghe → chờ phát xong câu tạm biệt (tối đa
+8s) → rời kênh. Hàm là BLOCKING: nếu model gọi hàm TRƯỚC khi chào thì bot trả
+kết quả kèm "say one very short goodbye" để nó nói một câu rồi mới rời.
+
+Rủi ro chính là **rời nhầm** (bảo im tạm, bảo tắt nhạc, nói đùa). Chặn bằng mô
+tả hàm có ví dụ nên gọi / không nên gọi, và "không chắc thì hỏi lại". Thấy
+nhầm nhiều thì `LIVE_SMART_STOP=false`, chỉ còn `/live leave`.
 
 ### 11.6. Giọng nói — API có HAI dạng khai, không dùng lẫn được
 

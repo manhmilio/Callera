@@ -79,8 +79,10 @@ tới model `gemini-4-live` (Gemini Live API). Không đi qua TTS, không cần 
 /live status   # đang chạy bao lâu, tốn bao nhiêu token, đang nghe hay đang nói
 ```
 
-Hoặc **nói thẳng "turn off"** là bot rời kênh, không cần gõ lệnh (đổi bằng
-`LIVE_STOP_KEYWORDS`).
+Hoặc **cứ bảo bot nghỉ** ("thôi nghỉ đi Callera", "you can go now"...) là bot
+chào một câu rồi rời kênh, không cần gõ lệnh. **Không có từ khoá cứng:** model
+tự hiểu ý câu nói rồi gọi hàm `end_live_session`. Bảo im tạm, bảo tắt nhạc hay
+nói đùa thì bot không rời. Tắt bằng `LIVE_SMART_STOP=false`.
 
 - Nghe **tất cả** người trong kênh (trộn thành một dòng audio), **bỏ audio của
   bot khác** nên nhạc từ bot `m!play` không lọt vào.
@@ -103,8 +105,8 @@ Hoặc **nói thẳng "turn off"** là bot rời kênh, không cần gõ lệnh 
   Từ lần `/live join` sau, bot **nói và nhắn mọi thứ thuộc `/live` bằng tiếng
   Anh** (thông báo, phiên âm, `/live status`). Người trong kênh vẫn nói tiếng
   Việt được, bot hiểu nhưng trả lời bằng tiếng Anh. Persona vẫn giữ nguyên tính
-  cách. Buổi đang chạy không đổi, phải `/live leave` rồi join lại. Từ khoá tắt
-  vẫn là "turn off". Giọng dùng `LIVE_VOICE_NAME_EN` (mặc định `Zephyr`).
+  cách. Buổi đang chạy không đổi, phải `/live leave` rồi join lại. Bảo bot nghỉ
+  bằng tiếng Anh hay tiếng Việt đều được. Giọng dùng `LIVE_VOICE_NAME_EN` (mặc định `Zephyr`).
 
 > **Quyền riêng tư:** tính năng này gửi giọng nói của người trong kênh tới
 > Google. Vì vậy `/live join` thông báo công khai trong kênh text, ai trong
@@ -232,7 +234,7 @@ Copy `.env.example` thành `.env` rồi điền giá trị thật:
 | `LIVE_LANGUAGE_CODE_EN` | Không | Mặc định `en-US`, dùng khi bật `live_english` |
 | `LIVE_IDLE_TIMEOUT_SECONDS` | Không | Mặc định `120`. Không ai nói quá lâu thì bot tự rời. `0` = tắt chốt (không khuyến khích) |
 | `LIVE_MAX_SESSION_MINUTES` | Không | Mặc định `30`. Mỗi buổi dài nhất bao nhiêu phút. `0` = tắt chốt |
-| `LIVE_STOP_KEYWORDS` | Không | Mặc định `turn off`. Từ khoá **nói ra** để bot rời kênh, ngăn cách bằng dấu phẩy. So khớp sau khi bỏ dấu + bỏ ký tự đặc biệt nên `turn off` / `Turn-Off` / `turnoff` đều khớp |
+| `LIVE_SMART_STOP` | Không | Mặc định `true`. Bảo bot nghỉ bằng lời (nói kiểu gì cũng được) là bot tự hiểu và rời kênh, không có từ khoá cứng. `false` = chỉ dừng bằng `/live leave` |
 | `LIVE_HALF_DUPLEX` | Không | Mặc định `true` — lúc bot nói thì không nghe (chống chồng tiếng ở kênh đông). `false` để ngắt lời bot được |
 
 *Cần ít nhất 1 trong 3 API key ảnh, không bắt buộc phải có đủ cả 3.
