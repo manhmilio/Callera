@@ -167,10 +167,18 @@ LIVE_LANGUAGE_CODE = os.getenv("LIVE_LANGUAGE_CODE", "vi-VN")
 LIVE_VOICE_NAME_EN = os.getenv("LIVE_VOICE_NAME_EN", "") or "Zephyr"
 LIVE_LANGUAGE_CODE_EN = os.getenv("LIVE_LANGUAGE_CODE_EN", "") or "en-US"
 
-# Hai CHỐT CHI PHÍ (không phải tính năng cho đẹp): mỗi giây bot ngồi trong
-# kênh đều tính token cả hai chiều. 0 = tắt chốt, KHÔNG khuyến khích.
-LIVE_IDLE_TIMEOUT_SECONDS = float(os.getenv("LIVE_IDLE_TIMEOUT_SECONDS", "120"))
-LIVE_MAX_SESSION_MINUTES = float(os.getenv("LIVE_MAX_SESSION_MINUTES", "30"))
+# GỌI TÊN MỚI NGHE: `/live join` xong bot chỉ nghe tại chỗ (không gửi đi đâu,
+# không tốn token). Có người gọi "Callera" thì mới mở Live API, trả lời xong mà
+# không ai nói gì tiếp trong LIVE_FOLLOWUP_SECONDS thì đóng lại.
+#
+# Thư mục model nhận tên, do Dockerfile tải về — xem services/wake_word.py.
+LIVE_WAKE_MODEL_DIR = os.getenv("LIVE_WAKE_MODEL_DIR", "") or "models/wake-word-vi"
+LIVE_FOLLOWUP_SECONDS = float(os.getenv("LIVE_FOLLOWUP_SECONDS", "") or 2)
+
+# Hai chốt tự rời kênh: không ai nói gì / buổi quá dài. Mặc định 0 = TẮT: ngồi
+# chờ gọi tên không tốn token nên bot cứ ở lại, chỉ rời khi kênh không còn ai.
+LIVE_IDLE_TIMEOUT_SECONDS = float(os.getenv("LIVE_IDLE_TIMEOUT_SECONDS", "") or 0)
+LIVE_MAX_SESSION_MINUTES = float(os.getenv("LIVE_MAX_SESSION_MINUTES", "") or 0)
 
 # TẮT BOT BẰNG LỜI NÓI: không có từ khoá cứng. Model tự hiểu khi người trong
 # kênh muốn bot rời kênh (nói kiểu gì, tiếng gì cũng được) rồi gọi hàm
@@ -197,6 +205,13 @@ LIVE_WEB_SEARCH = os.getenv("LIVE_WEB_SEARCH", "false").strip().lower() in (
     "yes",
     "on",
 )
+
+# PHÁT NHẠC trong /live (bật/tắt theo server: /toggle_feature live_music).
+# Âm lượng lúc đầu, 0-100: nhạc trên YouTube to hơn giọng nói nhiều nên để
+# thấp. Bài dài quá LIVE_MUSIC_MAX_MINUTES bị bỏ qua lúc tìm (phải tải hết
+# bài rồi mới phát, tuyển tập 2 tiếng là tải cả trăm MB).
+LIVE_MUSIC_VOLUME = int(os.getenv("LIVE_MUSIC_VOLUME", "35"))
+LIVE_MUSIC_MAX_MINUTES = float(os.getenv("LIVE_MUSIC_MAX_MINUTES", "15"))
 
 # BÁN SONG CÔNG (half-duplex): trong lúc bot đang nói thì KHÔNG gửi tiếng
 # trong kênh lên API, xong mới nghe lại.

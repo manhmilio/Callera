@@ -38,6 +38,7 @@ FEATURE_CHOICES = [
     app_commands.Choice(
         name="/live chỉ dùng tiếng Anh (live_english)", value="live_english"
     ),
+    app_commands.Choice(name="Phát nhạc trong /live (live_music)", value="live_music"),
 ]
 
 FEATURE_DISPLAY_NAMES = {
@@ -47,6 +48,7 @@ FEATURE_DISPLAY_NAMES = {
     "text_answer": "Gửi câu trả lời vào kênh chat",
     "live_voice_chat": "Trò chuyện voice 2 chiều",
     "live_english": "/live chỉ dùng tiếng Anh",
+    "live_music": "Phát nhạc trong /live",
 }
 
 # Giải thích thêm sau khi bật/tắt, cho những cờ mà hệ quả không hiển nhiên.
@@ -91,6 +93,16 @@ FEATURE_HINTS = {
         False: (
             "Từ lần `/live join` tiếp theo, bot quay về nói tiếng Việt. "
             "Buổi đang chạy (nếu có) không đổi cho tới khi join lại."
+        ),
+    },
+    "live_music": {
+        True: (
+            "Trong buổi `/live`, ai muốn nghe nhạc thì cứ nói, bot tự tìm trên "
+            "YouTube rồi phát. Áp dụng từ lần `/live join` tiếp theo."
+        ),
+        False: (
+            "Bot không phát nhạc trong `/live` nữa. Áp dụng từ lần `/live join` "
+            "tiếp theo."
         ),
     },
 }

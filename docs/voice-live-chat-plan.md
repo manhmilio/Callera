@@ -518,6 +518,11 @@ bại không phải nghĩ lại từ đầu.
 - **`VoiceRecvClient` dùng cho MỌI kết nối voice** (`VOICE_CLIENT_CLS` trong
   `voice_player.py`), không chỉ cho live chat — vì không đổi được `cls` của
   kết nối đang mở. Thiếu package thì tự lùi về `VoiceClient` thường.
+- **(2026-12-22) Live API không còn mở suốt buổi.** Chỉ mở khi nghe thấy tên
+  "Callera" (nhận tại chỗ), đóng sau `LIVE_FOLLOWUP_SECONDS` không ai nói tiếp. Xem đầu file
+  `cogs/live_chat.py` và `services/wake_word.py`. Vì ngồi chờ không tốn token
+  nên hai chốt idle / độ dài buổi giờ mặc định TẮT, chỉ rời khi kênh trống. Mục dưới chỉ còn đúng trong
+  lúc Live API đang mở.
 - **Uplink gửi liên tục, im lặng cũng gửi.** Plan để mở chuyện này; chọn gửi
   liên tục vì VAD của model cần dòng audio không ngắt để nhận đúng điểm kết
   thúc câu. Giá phải trả là ~$0.27/giờ ở paid tier (free tier: 0đ), và đó
@@ -605,6 +610,18 @@ kết quả kèm "say one very short goodbye" để nó nói một câu rồi m�
 Rủi ro chính là **rời nhầm** (bảo im tạm, bảo tắt nhạc, nói đùa). Chặn bằng mô
 tả hàm có ví dụ nên gọi / không nên gọi, và "không chắc thì hỏi lại". Thấy
 nhầm nhiều thì `LIVE_SMART_STOP=false`, chỉ còn `/live leave`.
+
+**c) Phát nhạc trong buổi (`/toggle_feature live_music`, 22/12/2026).**
+Model gọi `play_music(query)` / `skip_music` / `stop_music` /
+`set_music_volume`, không có từ khoá. Ba điều không hiển nhiên:
+
+- Discord chỉ cho một luồng phát, nên nhạc là **kênh trộn riêng** trong
+  `LivePCMSource`. Đổ chung vào bộ đệm giọng nói thì `pending_bytes` luôn > 0,
+  bán song công tưởng bot đang nói và bot điếc suốt bài.
+- Phải **tải hẳn file bằng yt-dlp, có Deno**. ffmpeg mở thẳng link: 403 ở 4/4
+  MV. Không Deno: 2/4. Có Deno: 4/4, ~9 giây/bài.
+- `LivePCMSource.cleanup()` không được đóng source: discord.py gọi nó cả khi
+  luồng phát chết vì lỗi, đóng ở đó thì dựng lại luồng phát xong bot vẫn câm.
 
 ### 11.6. Giọng nói — API có HAI dạng khai, không dùng lẫn được
 

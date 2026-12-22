@@ -19,7 +19,7 @@ File này KHÔNG import discord — mọi thứ liên quan Discord nằm ở
   đầu tiên. Tiếng Việt nghe tự nhiên, `input_audio_transcription` nhận đúng.
 - Free tier hiện MIỄN PHÍ cả vào lẫn ra. Paid: $3 (vào) / $12 (ra) mỗi 1M
   token audio, **25 token = 1 giây audio** -> nghe $0.0045/phút, nói
-  $0.018/phút. Vì vậy `cogs/live_chat.py` phải có chốt tự rời kênh.
+  $0.018/phút. Vì vậy `cogs/live_chat.py` chỉ mở phiên khi có người gọi tên.
 
 ==============================================================================
 HAI THỨ BẮT BUỘC CHO BUỔI DÀI
@@ -71,6 +71,12 @@ AUDIO_MIME_TYPE = f"audio/pcm;rate={LIVE_IN_RATE}"
 # nghẽn: lúc đó BỎ frame cũ nhất chứ không chờ, vì audio quá hạn 2 giây thì
 # trả lời cũng đã lạc nhịp hội thoại.
 UPLINK_QUEUE_FRAMES = 100
+
+# Mỗi lượt trả lời tính tiền lại TOÀN BỘ ngữ cảnh, mà bot ngồi trong kênh cả
+# ngày: để mặc định thì ngữ cảnh phình tới ~100k token. Riêng system prompt đã
+# ~5k, nên quá mức trigger thì bỏ bớt chuyện cũ cho còn mức target.
+CONTEXT_TRIGGER_TOKENS = 24_000
+CONTEXT_TARGET_TOKENS = 12_000
 
 # Số lần thử nối lại liên tiếp trước khi bỏ cuộc. Nối lại là chuyện BÌNH
 # THƯỜNG (go_away theo chu kỳ), không phải lỗi.
@@ -139,12 +145,18 @@ class LiveConversation:
         clients: list[genai.Client],
         model: str,
         config: types.LiveConnectConfig,
+        *,
+        preroll: bytes = b"",
+        resume_from: LiveConversation | None = None,
+        usage: LiveUsage | None = None,
     ) -> None:
         # MỘT client cho MỖI key AI Studio, theo thứ tự ưu tiên (key chính
         # trước, rồi GEMINI_FALLBACK_1..4). Luôn có ít nhất 1 phần tử —
         # GeminiLiveService.open() đã chặn trường hợp không có key nào.
         self._clients = clients
-        self._key_index = 0
+        # Tiếp tục một phiên đã đóng thì phải dùng đúng key của nó: handle của
+        # key này không mở được bằng key khác.
+        self._key_index = resume_from._key_index if resume_from else 0
         self._model = model
         self._config = config
         self._outgoing: asyncio.Queue[bytes] = asyncio.Queue(maxsize=UPLINK_QUEUE_FRAMES)
@@ -152,10 +164,16 @@ class LiveConversation:
         self._runner: asyncio.Task | None = None
         # WebSocket đang mở (None lúc đang nối lại) — để gửi kết quả hàm.
         self._session = None
-        self._resumption_handle: str | None = None
+        self._resumption_handle: str | None = (
+            resume_from._resumption_handle if resume_from else None
+        )
+        # Audio thu TRƯỚC khi mở phiên, gửi một cục ngay khi nối được. Không đi
+        # qua `_outgoing`: hàng đó đầy là bỏ frame cũ nhất, tức bỏ đúng đoạn này.
+        self._preroll = preroll
+        self._connected_once = False
         self._closing = False
         self._go_away = False
-        self.usage = LiveUsage()
+        self.usage = usage or LiveUsage()
 
     # ------------------------------------------------------------------ public
 
@@ -181,16 +199,25 @@ class LiveConversation:
                 self._outgoing.put_nowait(pcm_16k_mono)
 
     async def send_tool_response(
-        self, call_id: str, name: str, response: dict
+        self, call_id: str, name: str, response: dict, *, silent: bool = False
     ) -> bool:
-        """Trả kết quả một lần gọi hàm. False = không gửi được (đang nối lại/đã đóng)."""
+        """Trả kết quả một lần gọi hàm. False = không gửi được (đang nối lại/đã đóng).
+
+        `silent`: model nhận kết quả mà không nói gì thêm. Chỉ có tác dụng với
+        hàm khai `behavior=NON_BLOCKING`.
+        """
         session = self._session
         if self._closing or session is None:
             return False
         try:
             await session.send_tool_response(
                 function_responses=types.FunctionResponse(
-                    id=call_id or None, name=name, response=response
+                    id=call_id or None,
+                    name=name,
+                    response=response,
+                    scheduling=(
+                        types.FunctionResponseScheduling.SILENT if silent else None
+                    ),
                 )
             )
             return True
@@ -326,9 +353,12 @@ class LiveConversation:
                 f" bằng key dự phòng {self._key_index}" if self._key_index else "",
                 " (nối lại, giữ nguyên ngữ cảnh)" if resumed else "",
             )
-            if resumed:
+            # Lần nối đầu của một phiên tiếp tục phiên cũ cũng dùng handle,
+            # nhưng đó không phải là mất kết nối.
+            if resumed and self._connected_once:
                 self.usage.reconnects += 1
                 self._emit(LiveEvent(LiveEventType.RECONNECTED))
+            self._connected_once = True
 
             self._session = session
             uplink = asyncio.create_task(self._uplink(session), name="live-uplink")
@@ -365,6 +395,11 @@ class LiveConversation:
 
     async def _uplink(self, session) -> None:
         """Bơm audio từ hàng chờ lên API. Không tự tạo nhịp — nhịp do cog giữ."""
+        if self._preroll:
+            await session.send_realtime_input(
+                audio=types.Blob(data=self._preroll, mime_type=AUDIO_MIME_TYPE)
+            )
+            self._preroll = b""
         while True:
             chunk = await self._outgoing.get()
             await session.send_realtime_input(
@@ -391,10 +426,11 @@ class LiveConversation:
                 )
 
             if message.usage_metadata is not None:
+                # Số của RIÊNG lượt này (đã đo 2026-12-22), nên phải cộng dồn.
                 usage = message.usage_metadata
-                self.usage.prompt_tokens = usage.prompt_token_count or 0
-                self.usage.response_tokens = usage.response_token_count or 0
-                self.usage.total_tokens = usage.total_token_count or 0
+                self.usage.prompt_tokens += usage.prompt_token_count or 0
+                self.usage.response_tokens += usage.response_token_count or 0
+                self.usage.total_tokens += usage.total_token_count or 0
 
             if message.data:
                 self._emit(LiveEvent(LiveEventType.AUDIO, audio=message.data))
@@ -548,7 +584,8 @@ class GeminiLiveService:
             ),
             # Bắt buộc cho buổi dài hơn 15 phút.
             context_window_compression=types.ContextWindowCompressionConfig(
-                sliding_window=types.SlidingWindow(),
+                trigger_tokens=CONTEXT_TRIGGER_TOKENS,
+                sliding_window=types.SlidingWindow(target_tokens=CONTEXT_TARGET_TOKENS),
             ),
             # Bắt buộc để sống qua go_away mà không mất ngữ cảnh.
             session_resumption=types.SessionResumptionConfig(),
@@ -561,8 +598,16 @@ class GeminiLiveService:
         language_code: str | None = None,
         voice_name: str | None = None,
         tools: list[types.Tool] | None = None,
+        preroll: bytes = b"",
+        resume_from: LiveConversation | None = None,
+        usage: LiveUsage | None = None,
     ) -> LiveConversation:
-        """Mở một buổi mới và chạy nền. Ném LiveVoiceError nếu chưa cấu hình."""
+        """Mở một phiên mới và chạy nền. Ném LiveVoiceError nếu chưa cấu hình.
+
+        `preroll`: audio (16 kHz mono) đã thu trước khi mở phiên, gửi đầu tiên.
+        `resume_from`: phiên ĐÃ ĐÓNG cần tiếp tục, model nhớ những gì đã nói.
+        `usage`: bộ đếm token dùng chung cho nhiều phiên của cùng một buổi.
+        """
         if not self.is_configured():
             raise LiveVoiceError(
                 "Chưa cấu hình GEMINI_LIVE_API_KEY (hoặc GEMINI_API_KEY) trong .env."
@@ -577,6 +622,9 @@ class GeminiLiveService:
                 voice_name=voice_name,
                 tools=tools,
             ),
+            preroll=preroll,
+            resume_from=resume_from,
+            usage=usage,
         )
         await conversation.start()
         return conversation

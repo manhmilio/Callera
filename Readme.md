@@ -70,14 +70,29 @@ người dùng tự đặt không bị mất khi bot restart.
 ### Trò chuyện voice 2 chiều (`live`) — `gemini-4-live`
 
 Khác hẳn tính năng đọc câu trả lời ở trên: ở đây bot **nghe giọng nói** của
-người trong kênh và **trả lời bằng giọng**, qua một WebSocket sống suốt buổi
-tới model `gemini-4-live` (Gemini Live API). Không đi qua TTS, không cần gõ chữ.
+người trong kênh và **trả lời bằng giọng**, qua model `gemini-4-live` (Gemini
+Live API). Không đi qua TTS, không cần gõ chữ.
 
 ```
-/live join     # bot vào kênh voice bạn đang ở và bắt đầu trò chuyện
+/live join     # bot vào kênh voice bạn đang ở và chờ được gọi tên
 /live leave    # kết thúc buổi — AI TRONG KÊNH CŨNG GỌI ĐƯỢC, không riêng người bật
 /live status   # đang chạy bao lâu, tốn bao nhiêu token, đang nghe hay đang nói
 ```
+
+**Gọi tên thì bot mới nghe:** "**Callera** ơi, mấy giờ rồi?" (đọc là "ca le ra").
+
+1. Vào kênh xong bot chỉ nghe **tại chỗ**, dò tên mình bằng một model nhỏ chạy
+   ngay trên máy (`services/wake_word.py`). Không gửi gì đi, **không tốn token**.
+2. Nghe thấy tên thì mới mở Gemini Live và gửi cả câu vừa nói. Là câu hỏi hay
+   yêu cầu thì trả lời. Chỉ nhắc tới tên ("con Callera hôm qua ngu thật") thì bỏ
+   qua, đóng lại luôn.
+3. Trả lời xong, trong `LIVE_FOLLOWUP_SECONDS` (2 giây) hỏi tiếp **không cần gọi
+   tên**. Không ai nói gì nữa thì đóng Gemini Live, quay về bước 1. Lần gọi sau
+   bot vẫn nhớ chuyện vừa nói, trừ khi đã quá 30 phút không ai gọi.
+
+> Bộ nhận tên là model **tiếng Việt**, người bản xứ đọc "Callera" kiểu Anh thì nó
+> thường không nhận ra. Model tải về lúc build image (26 MB, ~180 MB RAM khi
+> chạy), license CC-BY-NC-ND 4.0: **chỉ dùng phi thương mại**.
 
 Hoặc **cứ bảo bot nghỉ** ("thôi nghỉ đi Callera", "you can go now"...) là bot
 chào một câu rồi rời kênh, không cần gõ lệnh. **Không có từ khoá cứng:** model
@@ -100,11 +115,20 @@ key có billing: key free tier không có hạn mức Google Search.
   chính mình và trả lời dở câu, nghe như bot bị giật. Đổi lại thì **không ngắt
   lời bot được** — muốn ngắt lời thì `LIVE_HALF_DUPLEX=false`, nhưng chỉ nên
   dùng ở kênh ít người.
-- Tự rời khi: kênh không còn ai, không ai nói quá `LIVE_IDLE_TIMEOUT_SECONDS`,
-  hoặc buổi dài quá `LIVE_MAX_SESSION_MINUTES`. Đây là **chốt chi phí**, không
-  phải tính năng cho đẹp — mỗi giây trong kênh đều tính token cả hai chiều
-  (25 token/giây mỗi chiều).
+- **Ở lại kênh liên tục**, chỉ tự rời khi kênh không còn ai. Muốn giới hạn thì
+  đặt `LIVE_IDLE_TIMEOUT_SECONDS` / `LIVE_MAX_SESSION_MINUTES`. Trong lúc bot ở
+  trong kênh thì `/ask` chỉ trả lời chữ và nhắc giờ học không phát tiếng.
+- Token chỉ tính trong lúc Gemini Live đang mở (25 token/giây audio mỗi chiều,
+  cộng prompt mỗi lượt trả lời). `/live status` cho biết đã mở bao lâu.
 - Tắt hẳn ở server: `/toggle_feature ten:live_voice_chat bat:false`.
+- **Phát nhạc** (mặc định BẬT): ai muốn nghe nhạc thì **gọi tên rồi nói**
+  ("Callera, mở bài gì của Sơn Tùng đi"), nói kiểu gì cũng được. Bot tự hiểu,
+  tìm trên YouTube, báo tên bài rồi phát sau khoảng 10 giây. Đang phát mà xin
+  thêm thì xếp hàng chờ. Bỏ bài, tắt nhạc, to nhỏ cũng nói là được. Bot nói thì
+  nhạc tự nhỏ lại. Bài dài quá `LIVE_MUSIC_MAX_MINUTES` bị bỏ qua. Không cần
+  API key. Tắt: `/toggle_feature ten:live_music bat:false`.
+  Tự nhiên **mọi bài đều không tải được** là do YouTube đổi cơ chế, nâng yt-dlp:
+  `docker compose build --no-cache && docker compose up -d`.
 - **Chế độ tiếng Anh** (mặc định TẮT): `/toggle_feature ten:live_english bat:true`.
   Từ lần `/live join` sau, bot **nói và nhắn mọi thứ thuộc `/live` bằng tiếng
   Anh** (thông báo, phiên âm, `/live status`). Người trong kênh vẫn nói tiếng
@@ -112,8 +136,9 @@ key có billing: key free tier không có hạn mức Google Search.
   cách. Buổi đang chạy không đổi, phải `/live leave` rồi join lại. Bảo bot nghỉ
   bằng tiếng Anh hay tiếng Việt đều được. Giọng dùng `LIVE_VOICE_NAME_EN` (mặc định `Zephyr`).
 
-> **Quyền riêng tư:** tính năng này gửi giọng nói của người trong kênh tới
-> Google. Vì vậy `/live join` thông báo công khai trong kênh text, ai trong
+> **Quyền riêng tư:** từ lúc được gọi tên tới lúc đóng Gemini Live, giọng nói
+> của mọi người trong kênh được gửi tới Google (gồm cả tối đa 8 giây ngay trước
+> khi bot nhận ra tên). Vì vậy `/live join` thông báo công khai trong kênh text, ai trong
 > kênh cũng dừng được bằng `/live leave`, và bot **không ghi âm, không lưu**
 > nội dung hội thoại.
 >
@@ -177,6 +202,8 @@ discord-image-bot/
 │   ├── voice_player.py       # Phát audio vào voice + giữ session, DÙNG CHUNG cho mọi cog
 │   ├── dave_fix.py           # Vá DAVE/E2EE chiều NÓI — THIẾU LÀ KHÔNG AI NGHE ĐƯỢC
 │   ├── voice_recv_fix.py     # Vá DAVE chiều NGHE — THIẾU LÀ BOT NHẬN TOÀN FRAME RÁC
+│   ├── youtube_music.py      # Tìm + tải nhạc YouTube (yt-dlp, tiến trình riêng)
+│   ├── live_music.py         # Hàng chờ nhạc của một buổi /live
 │   ├── live_audio.py         # Resample 48k/16k/24k + mix nhiều người + AudioSource stream
 │   └── live_voice_service.py # Gemini Live API (gemini-4-live) — audio 2 chiều
 │
@@ -236,10 +263,14 @@ Copy `.env.example` thành `.env` rồi điền giá trị thật:
 | `LIVE_LANGUAGE_CODE` | Không | Mặc định `vi-VN` |
 | `LIVE_VOICE_NAME_EN` | Không | Giọng khi bật chế độ tiếng Anh (`live_english`). Mặc định `Zephyr`. Đừng dùng giọng `vi-vn-*`: sẽ ra tiếng Anh giọng Việt |
 | `LIVE_LANGUAGE_CODE_EN` | Không | Mặc định `en-US`, dùng khi bật `live_english` |
-| `LIVE_IDLE_TIMEOUT_SECONDS` | Không | Mặc định `120`. Không ai nói quá lâu thì bot tự rời. `0` = tắt chốt (không khuyến khích) |
-| `LIVE_MAX_SESSION_MINUTES` | Không | Mặc định `30`. Mỗi buổi dài nhất bao nhiêu phút. `0` = tắt chốt |
+| `LIVE_FOLLOWUP_SECONDS` | Không | Mặc định `2`. Bot trả lời xong mà không ai nói gì tiếp trong chừng này giây thì đóng Gemini Live, chờ gọi tên lại |
+| `LIVE_WAKE_MODEL_DIR` | Không | Mặc định `models/wake-word-vi` (Dockerfile tải sẵn). Chỉ cần đặt khi chạy ngoài Docker |
+| `LIVE_IDLE_TIMEOUT_SECONDS` | Không | Mặc định `0` (tắt). Đặt số giây để bot tự rời khi không ai nói quá lâu |
+| `LIVE_MAX_SESSION_MINUTES` | Không | Mặc định `0` (tắt). Đặt số phút để giới hạn độ dài mỗi buổi |
 | `LIVE_SMART_STOP` | Không | Mặc định `true`. Bảo bot nghỉ bằng lời (nói kiểu gì cũng được) là bot tự hiểu và rời kênh, không có từ khoá cứng. `false` = chỉ dừng bằng `/live leave` |
 | `LIVE_WEB_SEARCH` | Không | Mặc định `false`. `true` = bot tự tra Google khi được hỏi tin mới, giá cả, tỉ số… (chậm hơn 1–3 giây, câu tra hiện trong phiên âm). **Cần key có billing:** key free tier bật lên là `/live join` báo hết quota ngay |
+| `LIVE_MUSIC_VOLUME` | Không | Mặc định `35`. Âm lượng nhạc lúc đầu trong `/live`, 0–100 |
+| `LIVE_MUSIC_MAX_MINUTES` | Không | Mặc định `15`. Bài dài hơn bị bỏ qua lúc tìm |
 | `LIVE_HALF_DUPLEX` | Không | Mặc định `true` — lúc bot nói thì không nghe (chống chồng tiếng ở kênh đông). `false` để ngắt lời bot được |
 
 *Cần ít nhất 1 trong 3 API key ảnh, không bắt buộc phải có đủ cả 3.
