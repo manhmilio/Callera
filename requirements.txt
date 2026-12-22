@@ -13,3 +13,12 @@ davey>=0.2.0
 # guarantees of stability" — nên services/voice_recv_fix.py kiểm tra tiền
 # điều kiện trước khi vá, và LiveChatCog tự không load nếu thiếu package này.
 discord-ext-voice-recv>=0.5.2a179
+# Nhận tên "Callera" ngay trên máy, không gọi mạng (services/wake_word.py).
+sherpa-onnx>=2.0.4
+sentencepiece
+numpy
+# Phát nhạc trong /live (services/youtube_music.py). Cần CẢ HAI: thiếu deno thì
+# YouTube trả 403 cho khoảng một nửa số bài. YouTube đổi cơ chế thường xuyên,
+# nhạc tự nhiên hỏng hết thì build lại với --no-cache để lấy yt-dlp mới.
+yt-dlp[default]>=2026.12.12
+deno

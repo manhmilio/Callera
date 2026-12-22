@@ -518,6 +518,11 @@ bại không phải nghĩ lại từ đầu.
 - **`VoiceRecvClient` dùng cho MỌI kết nối voice** (`VOICE_CLIENT_CLS` trong
   `voice_player.py`), không chỉ cho live chat — vì không đổi được `cls` của
   kết nối đang mở. Thiếu package thì tự lùi về `VoiceClient` thường.
+- **(2026-12-22) Live API không còn mở suốt buổi.** Chỉ mở khi nghe thấy tên
+  "Callera" (nhận tại chỗ), đóng sau `LIVE_FOLLOWUP_SECONDS` không ai nói tiếp. Xem đầu file
+  `cogs/live_chat.py` và `services/wake_word.py`. Vì ngồi chờ không tốn token
+  nên hai chốt idle / độ dài buổi giờ mặc định TẮT, chỉ rời khi kênh trống. Mục dưới chỉ còn đúng trong
+  lúc Live API đang mở.
 - **Uplink gửi liên tục, im lặng cũng gửi.** Plan để mở chuyện này; chọn gửi
   liên tục vì VAD của model cần dòng audio không ngắt để nhận đúng điểm kết
   thúc câu. Giá phải trả là ~$0.27/giờ ở paid tier (free tier: 0đ), và đó
@@ -587,13 +592,36 @@ lần sau khi nói xong.
 Đánh đổi phải nói rõ: **mất khả năng ngắt lời (barge-in)**. Đặt
 `LIVE_HALF_DUPLEX=false` thì ngắt lời được, nhưng chỉ nên dùng ở kênh ít người.
 
-**b) Tắt bot bằng lời nói (`config.LIVE_STOP_KEYWORDS`, mặc định `turn off`).**
-Cạm bẫy: phiên âm về theo **từng mảnh nhỏ** — "turn" tới trước, " off" tới
-sau — nên so khớp từng mảnh rời thì không bao giờ khớp. Phải khớp trên một
-**cửa sổ trượt 200 ký tự**, và so sau khi bỏ dấu + bỏ ký tự không phải
-chữ/số (`turn off` / `Turn-Off` / `turnoff` đều khớp). Cửa sổ được xoá mỗi
-`turn_complete` để "turn" ở lượt này không ghép với "off" ở lượt sau thành
-báo tắt oan.
+**b) Tắt bot bằng lời nói (`config.LIVE_SMART_STOP`, mặc định bật).**
+Bản đầu so khớp từ khoá cứng `turn off` trên phiên âm (cửa sổ trượt 200 ký
+tự). Đã **bỏ** (22/12/2026): chỉ đúng một câu là tắt được, nói "thôi nghỉ đi"
+thì bot vẫn ngồi đó.
+
+Bây giờ khai một hàm `end_live_session` cho Live API (function calling). Model
+nghe cả câu, tự hiểu người ta có muốn bot rời kênh không, rồi gọi hàm. Lời gọi
+về thành message `tool_call` riêng, có cấu trúc. **Không chèn tag vào câu trả
+lời** được vì `response_modalities=["AUDIO"]`: tag sẽ bị đọc to ra loa, và chỉ
+thấy được qua phiên âm giọng của chính bot, vốn không đáng tin.
+
+Luồng: model gọi hàm → bot ngừng nghe → chờ phát xong câu tạm biệt (tối đa
+8s) → rời kênh. Hàm là BLOCKING: nếu model gọi hàm TRƯỚC khi chào thì bot trả
+kết quả kèm "say one very short goodbye" để nó nói một câu rồi mới rời.
+
+Rủi ro chính là **rời nhầm** (bảo im tạm, bảo tắt nhạc, nói đùa). Chặn bằng mô
+tả hàm có ví dụ nên gọi / không nên gọi, và "không chắc thì hỏi lại". Thấy
+nhầm nhiều thì `LIVE_SMART_STOP=false`, chỉ còn `/live leave`.
+
+**c) Phát nhạc trong buổi (`/toggle_feature live_music`, 22/12/2026).**
+Model gọi `play_music(query)` / `skip_music` / `stop_music` /
+`set_music_volume`, không có từ khoá. Ba điều không hiển nhiên:
+
+- Discord chỉ cho một luồng phát, nên nhạc là **kênh trộn riêng** trong
+  `LivePCMSource`. Đổ chung vào bộ đệm giọng nói thì `pending_bytes` luôn > 0,
+  bán song công tưởng bot đang nói và bot điếc suốt bài.
+- Phải **tải hẳn file bằng yt-dlp, có Deno**. ffmpeg mở thẳng link: 403 ở 4/4
+  MV. Không Deno: 2/4. Có Deno: 4/4, ~9 giây/bài.
+- `LivePCMSource.cleanup()` không được đóng source: discord.py gọi nó cả khi
+  luồng phát chết vì lỗi, đóng ở đó thì dựng lại luồng phát xong bot vẫn câm.
 
 ### 11.6. Giọng nói — API có HAI dạng khai, không dùng lẫn được
 

@@ -38,6 +38,7 @@ from __future__ import annotations
 import audioop
 import logging
 import threading
+from collections.abc import Callable
 
 import discord
 
@@ -64,6 +65,15 @@ SILENT_LIVE_FRAME = b"\x00" * LIVE_IN_FRAME_BYTES
 # đủ thấp để không bỏ sót tiếng nói nhỏ, đủ cao để nhiễu nền không bị tính là
 # có tiếng (quan trọng, vì nó là căn cứ của bộ đếm idle -> tự rời kênh).
 VOICE_PEAK_THRESHOLD = 500
+
+# Lúc bot nói thì nhạc nhỏ còn từng này (nhân với âm lượng đang đặt), nói xong
+# chờ DUCK_HOLD_FRAMES rồi mới to dần lại: audio của model về từng mảnh, không
+# chờ thì nhạc phập phồng giữa hai mảnh.
+DUCK_FACTOR = 0.25
+DUCK_HOLD_FRAMES = 25  # 0.5 giây
+# Mỗi frame 20ms chỉ đổi tối đa từng này, đổi đột ngột nghe ra tiếng "bụp".
+DUCK_DOWN_STEP = 0.1
+DUCK_UP_STEP = 0.02
 
 
 class Resampler:
@@ -180,8 +190,12 @@ class LivePCMSource(discord.AudioSource):
     giọt. Nên `vc.play(source)` được gọi **một lần duy nhất** cho cả buổi, và
     source này sống suốt buổi đó.
 
+    NHẠC đi ở kênh RIÊNG (`set_music()`), trộn vào lúc `read()`. Không được
+    đổ nhạc vào `feed()`: `pending_bytes` là căn cứ để biết "bot đang nói" (bán
+    song công), nhạc nằm chung là bot điếc suốt cả bài.
+
     An toàn theo thread: `read()` bị discord.py gọi từ **thread phát audio**
-    (mỗi 20ms), còn `feed()` / `clear()` gọi từ event loop.
+    (mỗi 20ms), còn `feed()` / `clear()` / `set_music()` gọi từ event loop.
     """
 
     def __init__(self) -> None:
@@ -190,6 +204,11 @@ class LivePCMSource(discord.AudioSource):
         self._closed = False
         self.frames_played = 0
         self.frames_starved = 0
+        # (nguồn nhạc, hàm gọi khi hết bài). Hàm đó chạy ở THREAD PHÁT AUDIO.
+        self._music: tuple[discord.AudioSource, Callable[[], object]] | None = None
+        self._music_volume = 1.0
+        self._duck = 1.0
+        self._duck_hold = 0
 
     def is_opus(self) -> bool:
         return False
@@ -221,7 +240,64 @@ class LivePCMSource(discord.AudioSource):
         """Bot có đang còn audio để nói không (dùng cho /live status)."""
         return self.pending_bytes > 0
 
+    def set_music(
+        self, audio: discord.AudioSource, on_end: Callable[[], object]
+    ) -> None:
+        """Phát `audio` (PCM 48k stereo) dưới giọng bot. `on_end` gọi từ thread khác."""
+        with self._lock:
+            self._music = (audio, on_end)
+
+    def clear_music(self, audio: discord.AudioSource) -> None:
+        """Ngừng phát `audio` nếu nó đang là bài hiện tại. Không gọi `on_end`."""
+        with self._lock:
+            if self._music is not None and self._music[0] is audio:
+                self._music = None
+
+    def set_music_volume(self, volume: float) -> None:
+        self._music_volume = volume
+
     def read(self) -> bytes:
+        speech = self._read_speech()
+        if speech == b"":
+            return b""  # đã close(): tín hiệu kết thúc
+
+        if speech is not None:
+            self._duck_hold = DUCK_HOLD_FRAMES
+        elif self._duck_hold > 0:
+            self._duck_hold -= 1
+        if self._duck_hold > 0:
+            self._duck = max(DUCK_FACTOR, self._duck - DUCK_DOWN_STEP)
+        else:
+            self._duck = min(1.0, self._duck + DUCK_UP_STEP)
+
+        music = self._read_music()
+        if music is None:
+            return speech or SILENT_DISCORD_FRAME
+        music = audioop.mul(music, SAMPLE_WIDTH, self._music_volume * self._duck)
+        return audioop.add(speech, music, SAMPLE_WIDTH) if speech else music
+
+    def _read_music(self) -> bytes | None:
+        with self._lock:
+            current = self._music
+        if current is None:
+            return None
+        audio, on_end = current
+        # Đọc NGOÀI lock: ffmpeg có khựng thì cũng không kéo event loop theo.
+        try:
+            frame = audio.read()
+        except Exception as exc:
+            # Gồm cả ca bài vừa bị bỏ, ffmpeg bị kill trong lúc đang đọc. Lỗi
+            # nhạc không được giết luồng phát của cả buổi.
+            logger.info("[live] Nguồn nhạc dừng giữa chừng: %s", exc)
+            frame = b""
+        if len(frame) == DISCORD_FRAME_BYTES:
+            return frame
+        self.clear_music(audio)
+        on_end()
+        return None
+
+    def _read_speech(self) -> bytes | None:
+        """Một frame giọng bot. None = bot không nói, b"" = đã đóng."""
         with self._lock:
             if self._closed:
                 # CHỈ ở đây mới được trả b'': đó là tín hiệu kết thúc, và lúc
@@ -242,13 +318,17 @@ class LivePCMSource(discord.AudioSource):
                 return frame
 
         self.frames_starved += 1
-        return SILENT_DISCORD_FRAME
+        return None
 
     def close(self) -> None:
         """Kết thúc hẳn: read() sau đó trả b'' -> discord.py gọi after()."""
         with self._lock:
             self._closed = True
             self._buffer.clear()
+            self._music = None
 
     def cleanup(self) -> None:
-        self.close()
+        """CỐ Ý không đóng. discord.py gọi hàm này mỗi khi luồng phát dừng, kể
+        cả dừng vì LỖI giữa buổi (DAVE chuyển epoch). Đóng ở đây thì
+        `LiveSession._handle_playback_error` có dựng lại luồng phát cũng chỉ
+        đọc được b"" và bot câm nốt buổi. Buổi kết thúc thì đã có `close()`."""
