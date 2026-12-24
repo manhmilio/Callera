@@ -4,6 +4,9 @@
 .env
 .git/
 
+# Image riêng của service voice-clone.
+voice-clone/
+
 # Model giọng clone dùng ở tiến trình ngoài container (services/voice_clone.py).
 voicemodel/
 *.pth

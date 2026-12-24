@@ -122,10 +122,9 @@ in câu đã tìm vào phiên âm (`🔎 tìm web: …`). Dùng `GROQ_API_KEY`, 
   cộng prompt mỗi lượt trả lời). `/live status` cho biết đã mở bao lâu.
 - Tắt hẳn ở server: `/toggle_feature ten:live_voice_chat bat:false`.
 - **Giọng clone** (mặc định TẮT): `LIVE_VOICE_CLONE=true` thì giọng của model được
-  đổi sang giọng clone trước khi phát. Việc này cần GPU nên chạy ở một tiến trình
-  riêng ngoài Docker: mở `D:\Discord Bot\rvc-local\start-voice-clone.bat` trước và để
-  yên cửa sổ đó. Không chạy hoặc bị lỗi thì bot tự nói bằng giọng gốc. Mỗi lúc chỉ
-  phục vụ một buổi `/live`; `/live status` cho biết đang dùng giọng nào.
+  đổi sang giọng clone trước khi phát, ở container riêng `voice-clone` (xem
+  [Giọng clone](#giọng-clone-tuỳ-chọn-cần-card-nvidia)). Container đó không chạy hoặc
+  bị lỗi thì bot tự nói bằng giọng gốc. Mỗi lúc chỉ phục vụ một buổi `/live`; `/live status` cho biết đang dùng giọng nào.
 - **Phát nhạc** (mặc định BẬT): ai muốn nghe nhạc thì **gọi tên rồi nói**
   ("My ơi, mở bài gì của Sơn Tùng đi"), nói kiểu gì cũng được. Bot tự hiểu,
   tìm trên YouTube, báo tên bài rồi phát sau khoảng 10 giây. Đang phát mà xin
@@ -192,6 +191,7 @@ discord-image-bot/
 ├── .env.example
 ├── Dockerfile
 ├── docker-compose.yml
+├── voice-clone/              # Container đổi giọng (RVC, cần card NVIDIA)
 │
 ├── data/                    # Data tag/địa danh (code) + file bot.sqlite3 (runtime, gitignore)
 │   ├── random_tags.py
@@ -210,7 +210,7 @@ discord-image-bot/
 │   ├── youtube_music.py      # Tìm + tải nhạc YouTube (yt-dlp, tiến trình riêng)
 │   ├── live_music.py         # Hàng chờ nhạc của một buổi /live
 │   ├── web_search.py         # Tìm web cho /live (Groq browser_search -> Google News)
-│   ├── voice_clone.py        # Đổi giọng /live sang giọng clone (nối tới rvc-local/server.py)
+│   ├── voice_clone.py        # Đổi giọng /live sang giọng clone (nối tới voice-clone/)
 │   ├── live_audio.py         # Resample 48k/16k/24k + mix nhiều người + AudioSource stream
 │   └── live_voice_service.py # Gemini Live API (gemini-4-live) — audio 2 chiều
 │
@@ -337,6 +337,16 @@ docker compose down
 `docker-compose.yml` mount thư mục `./data` từ host vào `/app/data` trong
 container — file `bot.sqlite3` được lưu bền vững trên host, không mất khi
 container bị rebuild hoặc xoá.
+
+### Giọng clone (tuỳ chọn, cần card NVIDIA)
+
+1. Chép thư mục `voicemodel/` (`voicemodel.pth` + `voicemodel.index`) vào đây. Nó
+   **không có trong git**: ai có nó cũng giả được giọng này.
+2. Trong `.env` đặt `COMPOSE_PROFILES=voice-clone` và `LIVE_VOICE_CLONE=true`.
+3. `docker compose up -d --build`. Lần đầu tải thêm vài GB.
+
+Chờ `docker compose logs voice-clone` hiện `SẴN SÀNG`. Máy không có card NVIDIA thì
+**đừng đặt** `COMPOSE_PROFILES`.
 
 ## Slash sync khi thêm/đổi lệnh
 
