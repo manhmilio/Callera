@@ -203,7 +203,7 @@ LIVE_WEB_SEARCH = os.getenv("LIVE_WEB_SEARCH", "true").strip().lower() in (
 )
 
 # GIỌNG CLONE trong /live: audio của model đi qua tiến trình đổi giọng
-# (rvc-local/server.py, chạy trên máy có GPU) rồi mới phát ra kênh. Tiến trình đó
+# (service `voice-clone`, cần card NVIDIA) rồi mới phát ra kênh. Tiến trình đó
 # chưa chạy hay bị lỗi thì bot tự nói bằng giọng gốc của model.
 #
 # RVC chỉ đổi âm sắc; vùng miền, nhịp và ngữ điệu vẫn là của LIVE_VOICE_NAME. Nên
@@ -214,8 +214,8 @@ LIVE_VOICE_CLONE = os.getenv("LIVE_VOICE_CLONE", "false").strip().lower() in (
     "yes",
     "on",
 )
-# Mặc định cho bot chạy trong Docker Desktop. Chạy thẳng trên máy: 127.0.0.1.
-LIVE_CLONE_URL = os.getenv("LIVE_CLONE_URL", "") or "ws://host.docker.internal:8765"
+# Mặc định là service trong docker-compose.yml.
+LIVE_CLONE_URL = os.getenv("LIVE_CLONE_URL", "") or "ws://voice-clone:8765"
 # Nâng/hạ cao độ (nửa cung) để giọng gốc của model khớp cao độ giọng clone.
 LIVE_CLONE_PITCH = int(os.getenv("LIVE_CLONE_PITCH", "") or 0)
 

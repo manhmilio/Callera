@@ -1,7 +1,7 @@
 """Đổi giọng của model Live sang giọng clone, trước khi phát ra Discord.
 
-Việc đổi giọng cần GPU nên KHÔNG chạy ở đây mà ở một tiến trình riêng trên máy
-chủ (rvc-local/server.py, có mô tả giao thức). Lớp này chỉ chuyển audio qua lại:
+Việc đổi giọng cần GPU nên KHÔNG chạy ở đây mà ở một container riêng
+(voice-clone/server.py, có mô tả giao thức). Lớp này chỉ chuyển audio qua lại:
 
     Live API (PCM 24k) -> VoiceCloneStream -> tiến trình đổi giọng -> loa
 

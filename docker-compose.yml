@@ -8,3 +8,22 @@ services:
       # Mount thư mục data ra ngoài source code — file bot.sqlite3 sẽ nằm ở
       # ./data/bot.sqlite3 trên host, không mất khi container bị rebuild/xoá.
       - ./data:/app/data
+
+  # Đổi giọng /live sang giọng clone. CHỈ chạy khi .env có
+  # COMPOSE_PROFILES=voice-clone, vì máy không có card NVIDIA thì service này
+  # không khởi động được và kéo theo lệnh `up` báo lỗi. Không có nó bot vẫn chạy,
+  # nói bằng giọng gốc của Gemini.
+  voice-clone:
+    build: ./voice-clone
+    profiles: ["voice-clone"]
+    restart: unless-stopped
+    volumes:
+      # Model giọng: KHÔNG có trong git, phải tự chép vào.
+      - ./voicemodel:/voicemodel:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
