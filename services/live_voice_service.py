@@ -44,9 +44,8 @@ Cog có thể khai `tools` lúc `open()`. Model muốn gọi hàm thì lớp nà
 đứng chờ kết quả rồi mới nói tiếp, nên hàm nào không định đóng buổi thì
 PHẢI trả lời, không là model ngồi im.
 
-Công cụ có sẵn của Google (vd `google_search`) thì KHÁC: Google tự chạy ở
-phía server, không có `tool_call` nào về đây. Lớp này chỉ báo lại model vừa
-tìm gì (`LiveEventType.SEARCH`, lấy từ `grounding_metadata`).
+Công cụ tìm web có sẵn của Google thì KHÔNG dùng được với key free tier, xem
+services/web_search.py.
 """
 
 from __future__ import annotations
@@ -96,7 +95,6 @@ class LiveEventType(enum.Enum):
     TURN_COMPLETE = "turn_complete"
     RECONNECTED = "reconnected"
     TOOL_CALL = "tool_call"  # model gọi hàm: name / call_id / args
-    SEARCH = "search"  # model vừa tra Google: text = câu tìm kiếm
     CLOSED = "closed"  # hết đường, không nối lại được nữa
     ERROR = "error"
 
@@ -458,11 +456,6 @@ class LiveConversation:
                 self._emit(
                     LiveEvent(LiveEventType.BOT_TEXT, text=content.output_transcription.text)
                 )
-            grounding = content.grounding_metadata
-            if grounding is not None:
-                for query in grounding.web_search_queries or []:
-                    if query:
-                        self._emit(LiveEvent(LiveEventType.SEARCH, text=query))
             if content.interrupted:
                 self._emit(LiveEvent(LiveEventType.INTERRUPTED))
             if content.turn_complete:
