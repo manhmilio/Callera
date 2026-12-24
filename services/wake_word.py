@@ -1,4 +1,4 @@
-"""Nhận ra tên "Callera" trong tiếng nói, NGAY TRÊN MÁY chạy bot.
+"""Nhận ra tên gọi "My" trong tiếng nói, NGAY TRÊN MÁY chạy bot.
 
 Vì sao có file này: Live API tính token theo giây audio, kể cả lúc im lặng.
 Nên `/live` chỉ mở Live API khi có người gọi tên bot. Việc "nghe xem có ai gọi
@@ -8,18 +8,18 @@ trong kênh ra ngoài, đúng thứ đang muốn tránh.
 Cách làm: model STT tiếng Việt nhỏ (Zipformer 30M int8, chạy bằng sherpa-onnx)
 chép lời vài giây gần nhất thành chữ, rồi so chữ đó với cách đọc của tên bot.
 
-ĐO ĐƯỢC 2026-12-22 (giọng tổng hợp, 4 giọng x 16 câu tiếng Việt):
-- Giải mã nhanh gấp ~25 lần thời gian thực trên 1 nhân CPU, RAM ~180 MB.
-- "Callera" ra nhiều kiểu chữ: calera, ca le ra, cà lê ra, kaleza, ekliza...
-  nên `WAKE_PATTERN` phải bắt rộng. Bắt nhầm thì không sao: Live model nghe
-  lại cả câu và tự bỏ qua (IGNORE_TOOL trong cogs/live_chat.py).
-- Người bản xứ đọc "Callera" trong câu TIẾNG ANH thì model này nhận kém.
+ĐO ĐƯỢC (giọng tổng hợp):
+- 2026-12-22: giải mã nhanh gấp ~25 lần thời gian thực trên 1 nhân CPU, RAM
+  ~180 MB.
+- 2026-12-24, khi đổi tên gọi từ "Callera" sang "My": model phân biệt được dấu,
+  "My" ra "my" (đôi khi "mi"), còn "mì", "Mỹ" giữ nguyên dấu. Nên phải so trên
+  chữ CÓ DẤU, bỏ dấu đi là "bánh mì" cũng gọi bot.
+- Bắt nhầm thì không sao: Live model nghe lại cả câu và tự bỏ qua (IGNORE_TOOL
+  trong cogs/live_chat.py), chỉ tốn một ít token.
 
 Model KHÔNG nằm trong repo, Dockerfile tải về lúc build. License của nó là
 CC-BY-NC-ND 4.0 (chỉ dùng PHI THƯƠNG MẠI):
 https://huggingface.co/hynt/Zipformer-30M-RNNT-6000h
-Bản Apache-2.0 (sherpa-onnx-zipformer-vi-int8-2025-04-20) đã thử: hay nghe
-"Callera" thành "canada".
 """
 
 from __future__ import annotations
@@ -43,21 +43,20 @@ MODEL_FILES = {
 }
 BPE_MODEL_FILE = "bpe.model"
 
-# Thiên vị bộ giải mã về phía tên bot. Đã thử 1.5 / 3 / 5: 3 bắt được nhiều
-# nhất, 5 thì bắt đầu nuốt mất chữ xung quanh.
-HOTWORDS = ("CA LE RA", "CALERA", "CA LÊ RA")
+# Thiên vị bộ giải mã về phía tên bot: không có thì "My, bật bài khác đi" hay ra
+# "mi bật bài khác đi".
+HOTWORDS = ("MY", "MY ƠI")
 HOTWORDS_SCORE = 3.0
 
-# So trên chữ thường đã bỏ dấu.
-#   1. calera, callera, ca le ra, ca li da, kaleza, "eka le gia" (chữ "ê" dính vào)
-#   2. ekliza: "ê Callera" đọc nhanh
-#   3. cale / calea: nuốt mất âm cuối. Phải viết LIỀN, "cà lê" thì không tính.
-# Cố ý không nhận "co"/"ke" đứng riêng: "có lẽ ra", "kể lể ra" là lời nói thường.
+# So trên chữ thường CÒN NGUYÊN DẤU.
+#   1. "my" đứng riêng một chữ.
+#   2. "mi" thì phải có dấu hiệu đang gọi (mi ơi, ê mi) hoặc là cả câu: "mi" còn
+#      là "mi mắt", và là "mày" trong tiếng miền Trung.
 WAKE_PATTERN = re.compile(
-    r"(?:\b|(?<=\be))[ckqg]h?a\s?ll?[eiy]\s?(?:r|z|d|gi|j)[ae]\b"
-    r"|\bkel[ei][rzdj]a\b"
-    r"|\bekli[rz]a\b"
-    r"|\b[ck]all?ea?\b"
+    r"\bmy\b"
+    r"|\bmi (?:ơi|à|ê)\b"
+    r"|\b(?:ê|này|alo|hey) mi\b"
+    r"|^mi$"
 )
 
 _BYTES_PER_SECOND = LIVE_IN_RATE * SAMPLE_WIDTH
@@ -67,14 +66,8 @@ class WakeWordError(Exception):
     """Không nạp được bộ nhận tên: thiếu thư viện hoặc thiếu file model."""
 
 
-def normalize(text: str) -> str:
-    """Chữ thường, bỏ dấu tiếng Việt."""
-    decomposed = unicodedata.normalize("NFD", text.lower().replace("đ", "d"))
-    return "".join(char for char in decomposed if not unicodedata.combining(char))
-
-
 def contains_wake_word(text: str) -> bool:
-    return WAKE_PATTERN.search(normalize(text)) is not None
+    return WAKE_PATTERN.search(unicodedata.normalize("NFC", text.lower())) is not None
 
 
 class WakeWordDetector:

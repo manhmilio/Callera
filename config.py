@@ -168,12 +168,12 @@ LIVE_VOICE_NAME_EN = os.getenv("LIVE_VOICE_NAME_EN", "") or "Zephyr"
 LIVE_LANGUAGE_CODE_EN = os.getenv("LIVE_LANGUAGE_CODE_EN", "") or "en-US"
 
 # GỌI TÊN MỚI NGHE: `/live join` xong bot chỉ nghe tại chỗ (không gửi đi đâu,
-# không tốn token). Có người gọi "Callera" thì mới mở Live API, trả lời xong mà
+# không tốn token). Có người gọi "My" thì mới mở Live API, trả lời xong mà
 # không ai nói gì tiếp trong LIVE_FOLLOWUP_SECONDS thì đóng lại.
 #
 # Thư mục model nhận tên, do Dockerfile tải về — xem services/wake_word.py.
 LIVE_WAKE_MODEL_DIR = os.getenv("LIVE_WAKE_MODEL_DIR", "") or "models/wake-word-vi"
-LIVE_FOLLOWUP_SECONDS = float(os.getenv("LIVE_FOLLOWUP_SECONDS", "") or 2)
+LIVE_FOLLOWUP_SECONDS = float(os.getenv("LIVE_FOLLOWUP_SECONDS", "") or 5)
 
 # Hai chốt tự rời kênh: không ai nói gì / buổi quá dài. Mặc định 0 = TẮT: ngồi
 # chờ gọi tên không tốn token nên bot cứ ở lại, chỉ rời khi kênh không còn ai.
@@ -191,20 +191,33 @@ LIVE_SMART_STOP = os.getenv("LIVE_SMART_STOP", "true").strip().lower() not in (
     "off",
 )
 
-# TRA GOOGLE trong /live: model tự quyết khi nào cần tìm (tin tức, giá cả, tỉ
-# số, thời tiết...). Google chạy ở phía server, bot không phải làm gì thêm.
-# Mỗi lần tìm bot im thêm 1-3 giây; tier trả phí tính tiền theo lượt tìm.
-#
-# MẶC ĐỊNH TẮT, vì đo thật 22/12/2026: key free tier hết/không có hạn mức
-# Google Search. Gắn tool này vào là Live API trả 1011 "exceeded your current
-# quota" NGAY LÚC MỞ BUỔI với mọi key -> `/live join` hỏng hẳn, trong khi cùng
-# key đó không gắn search thì chạy bình thường. Chỉ bật khi key có billing.
-LIVE_WEB_SEARCH = os.getenv("LIVE_WEB_SEARCH", "false").strip().lower() in (
+# TÌM WEB trong /live: model tự quyết khi nào cần tìm (tin tức, giá cả, tỉ số,
+# thời tiết...), bot tìm bằng GROQ_API_KEY rồi trả kết quả cho model. Mỗi lần tìm
+# bot im thêm 2-3 giây. Không có key thì chỉ lấy được tiêu đề Google News. Hạn mức
+# và cách chọn nguồn: services/web_search.py.
+LIVE_WEB_SEARCH = os.getenv("LIVE_WEB_SEARCH", "true").strip().lower() in (
     "1",
     "true",
     "yes",
     "on",
 )
+
+# GIỌNG CLONE trong /live: audio của model đi qua tiến trình đổi giọng
+# (rvc-local/server.py, chạy trên máy có GPU) rồi mới phát ra kênh. Tiến trình đó
+# chưa chạy hay bị lỗi thì bot tự nói bằng giọng gốc của model.
+#
+# RVC chỉ đổi âm sắc; vùng miền, nhịp và ngữ điệu vẫn là của LIVE_VOICE_NAME. Nên
+# chọn giọng có cách nói gần giọng clone nhất.
+LIVE_VOICE_CLONE = os.getenv("LIVE_VOICE_CLONE", "false").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+    "on",
+)
+# Mặc định cho bot chạy trong Docker Desktop. Chạy thẳng trên máy: 127.0.0.1.
+LIVE_CLONE_URL = os.getenv("LIVE_CLONE_URL", "") or "ws://host.docker.internal:8765"
+# Nâng/hạ cao độ (nửa cung) để giọng gốc của model khớp cao độ giọng clone.
+LIVE_CLONE_PITCH = int(os.getenv("LIVE_CLONE_PITCH", "") or 0)
 
 # PHÁT NHẠC trong /live (bật/tắt theo server: /toggle_feature live_music).
 # Âm lượng lúc đầu, 0-100: nhạc trên YouTube to hơn giọng nói nhiều nên để

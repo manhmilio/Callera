@@ -30,6 +30,11 @@ Thumbs.db
 # Model nhận tên, Dockerfile tải về lúc build
 models/
 
+# Model giọng clone: dữ liệu giọng của người thật, không đưa lên git
+voicemodel/
+*.pth
+*.index
+
 # Logs
 *.log
 # File ghi âm do spike_voice_recv.py tạo ra — KHÔNG giữ lại giọng người thật

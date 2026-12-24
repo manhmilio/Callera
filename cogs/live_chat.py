@@ -17,7 +17,7 @@ MỘT BUỔI, NHIỀU PHIÊN LIVE API
 
 Live API tính token theo giây audio, kể cả lúc im lặng, nên không mở sẵn:
 
-    CHỜ  : chỉ nghe tại chỗ, dò tên "Callera" (services/wake_word.py). 0 token.
+    CHỜ  : chỉ nghe tại chỗ, dò tên "My" (services/wake_word.py). 0 token.
       | nghe thấy tên -> mở Live API, gửi luôn cả câu vừa thu
       v
     THỨC : nói chuyện bình thường, hỏi tiếp không cần gọi tên.
@@ -80,6 +80,7 @@ from google.genai import types as genai_types
 import config
 from data.personas import DEFAULT_PERSONA, get_persona
 from db import feature_config_repository
+from services import web_search
 from services.live_audio import (
     SILENT_DISCORD_FRAME,
     LivePCMSource,
@@ -92,6 +93,7 @@ from services.live_voice_service import (
     LiveEventType,
     LiveUsage,
 )
+from services.voice_clone import VoiceCloneStream
 from services.voice_player import VoiceBusyError, VoicePlayerError
 from services.wake_word import (
     SpeechBuffer,
@@ -99,6 +101,7 @@ from services.wake_word import (
     WakeWordError,
     contains_wake_word,
 )
+from services.web_search import WebSearchError
 from services.youtube_music import MusicError, Track, missing_requirements
 
 logger = logging.getLogger(__name__)
@@ -156,7 +159,7 @@ IGNORE_TOOL_DECL = genai_types.Tool(
             name=IGNORE_TOOL,
             description=(
                 "Stay silent. Call this INSTEAD of speaking when what you just "
-                "heard is not a question, a request or a call addressed to you. "
+                "heard was not said to you. "
                 "Never speak before or after calling it."
             ),
             behavior=genai_types.Behavior.NON_BLOCKING,
@@ -195,13 +198,47 @@ END_SESSION_TOOL_DECL = genai_types.Tool(
 )
 
 # ------------------------------------------------------------------------------
-# TRA GOOGLE (config.LIVE_WEB_SEARCH)
+# TÌM WEB (config.LIVE_WEB_SEARCH)
 # ------------------------------------------------------------------------------
-# Công cụ có sẵn của Gemini: Google tự tìm ở phía server rồi đưa kết quả cho
-# model, bot không phải làm gì. Chỉ in ra kênh text là model vừa tra gì
-# (LiveEventType.SEARCH) — cùng lý do in phiên âm: mọi thứ bot làm với lời
-# người trong kênh phải nhìn thấy được.
-GOOGLE_SEARCH_TOOL = genai_types.Tool(google_search=genai_types.GoogleSearch())
+# Hàm của mình, tìm ở services/web_search.py — KHÔNG dùng công cụ Google Search
+# có sẵn của Gemini (lý do ở đầu file đó). Câu tìm được in ra kênh text, cùng lý
+# do in phiên âm: mọi thứ bot làm với lời người trong kênh phải nhìn thấy được.
+SEARCH_TOOL = "web_search"
+TIME_TOOL = "get_current_time"
+
+SEARCH_TOOL_DECL = genai_types.Tool(
+    function_declarations=[
+        genai_types.FunctionDeclaration(
+            name=SEARCH_TOOL,
+            description=(
+                "Search the web and get a short answer. Call it whenever a "
+                "question needs information that is recent, changes over time, "
+                "or that you are not sure about: news, prices, exchange rates, "
+                "match results, weather, schedules, who currently holds a "
+                "position... Takes a few seconds."
+            ),
+            parameters=genai_types.Schema(
+                type=genai_types.Type.OBJECT,
+                properties={
+                    "query": genai_types.Schema(
+                        type=genai_types.Type.STRING,
+                        description=(
+                            "One complete, self-contained question in the "
+                            "speaker's language. Include the place, team or "
+                            "date from earlier in the conversation if needed. "
+                            "Never include anyone's personal information."
+                        ),
+                    )
+                },
+                required=["query"],
+            ),
+        ),
+        genai_types.FunctionDeclaration(
+            name=TIME_TOOL,
+            description="Get the current date, weekday and time in Vietnam.",
+        ),
+    ]
+)
 
 
 # ------------------------------------------------------------------------------
@@ -295,7 +332,7 @@ def _live_tools(music: bool = False) -> list[genai_types.Tool]:
     if config.LIVE_SMART_STOP:
         tools.append(END_SESSION_TOOL_DECL)
     if config.LIVE_WEB_SEARCH:
-        tools.append(GOOGLE_SEARCH_TOOL)
+        tools.append(SEARCH_TOOL_DECL)
     return tools
 
 
@@ -311,31 +348,40 @@ MAX_TRANSCRIPT_CHARS = 1800
 # 2026-12-22: chỉ đặt ở cuối thì persona cà khịa vẫn nhảy vào đáp chuyện phiếm.
 VOICE_REPLY_RULE = f"""\
 LUẬT SỐ 1, ƯU TIÊN CAO NHẤT, ĐỨNG TRÊN MỌI THỨ BÊN DƯỚI:
-Tên mày là Callera (đọc là "ca le ra"). Mày ngồi trong kênh voice đông người và
-nghe được cả những câu không dành cho mày. Nghe xong mỗi câu, xét trước đã:
+Trong kênh voice này mọi người gọi mày là "My" (tên trên Discord là Callera). Mày
+ngồi trong kênh đông người và nghe được cả những câu không dành cho mày. Nghe xong mỗi câu, xét trước đã:
 - Là CÂU HỎI hoặc YÊU CẦU dành cho mày, hoặc hỏi tiếp chuyện vừa nói với mày:
   trả lời.
+- Nói chuyện tình cảm VỚI mày (khen, tỏ tình, trêu, dỗi, hỏi han, chào mày): đáp
+  lại tự nhiên, đúng cảm xúc của mày.
 - Chỉ gọi mỗi tên mày: đáp một hai từ để người ta nói tiếp.
 - Còn lại đều BỎ QUA: gọi hàm `{IGNORE_TOOL}` và không nói một từ nào. Gồm: kể
-  chuyện, nhận xét, cảm thán, cười, chào nhau, người ta nói với nhau, khen chê
-  hay nói xấu mày mà không hỏi gì.
-Bị nói xấu cũng BỎ QUA, đừng cãi lại. Không chắc thì BỎ QUA.
+  chuyện, nhận xét, cảm thán, cười, chào nhau, người ta nói với nhau, kể cả nói
+  VỀ mày chứ không phải nói VỚI mày.
+Dấu hiệu KHÔNG phải nói với mày: gọi tên người khác ("đi ăn không Nam?"), hoặc kể
+chuyện trống không mà không gọi tên mày ("hôm qua đá bóng thua, chán vãi"). Đừng
+nhảy vào an ủi hay bình luận. Không chắc thì BỎ QUA.
 
 """
 
 VOICE_REPLY_RULE_EN = f"""\
 RULE NUMBER 1, HIGHEST PRIORITY, ABOVE EVERYTHING BELOW:
-Your name is Callera (Vietnamese speakers say "ca le ra"). You sit in a busy \
+In this voice channel people call you "My" (pronounced "mee"; your Discord \
+name is Callera). You sit in a busy \
 voice channel and also hear things that are not meant for you. After each \
 sentence, decide first:
 - It is a QUESTION or a REQUEST addressed to you, or a follow-up to what you \
 were just discussing: answer it.
+- It is something personal said TO you (a compliment, a confession, teasing, \
+"how are you", a greeting): respond naturally, with your own feelings.
 - It is only your name: answer in one or two words so they can go on.
 - Anything else, IGNORE it: call the `{IGNORE_TOOL}` function and do not say a \
 single word. That covers stories, comments, exclamations, laughter, greetings \
-between people, people talking to each other, and praise or insults about you \
-that ask nothing.
-Ignore insults too, do not talk back. If you are not sure, IGNORE it.
+between people, and people talking to each other, including ABOUT you rather \
+than TO you.
+Signs it was NOT said to you: it names someone else ("wanna eat, Nam?"), or it \
+is a story told to the room without your name ("we lost yesterday, so annoying"). \
+Do not jump in to comfort or comment. If you are not sure, IGNORE it.
 
 """
 
@@ -353,8 +399,7 @@ VOICE_STYLE_SUFFIX = f"""
   nói đều bị đọc thành tiếng.
 - Có thể có NHIỀU NGƯỜI trong kênh cùng lúc, và mày nghe tất cả trộn vào một
   dòng âm thanh nên không phân biệt được ai đang nói. Đừng đoán bừa tên người.
-- Nhắc lại luật số 1: câu vừa nghe KHÔNG phải câu hỏi hay yêu cầu dành cho mày
-  thì không nói một từ nào, chỉ gọi hàm `{IGNORE_TOOL}`.
+- Nhắc lại luật số 1: câu vừa nghe KHÔNG phải nói với mày thì không nói một từ nào, chỉ gọi hàm `{IGNORE_TOOL}`.
 - Đúng là đang hỏi mày mà nghe không rõ thì hỏi lại, đừng tự bịa ra nội dung.
 """
 
@@ -368,10 +413,11 @@ VOICE_STOP_RULE = f"""\
 """
 
 # Chỉ thêm vào prompt khi bật config.LIVE_WEB_SEARCH.
-VOICE_SEARCH_RULE = """\
-- Hỏi chuyện MỚI hoặc hay thay đổi (tin tức, giá cả, tỉ số, thời tiết, lịch,
-  ngày giờ hiện tại...) thì tra Google rồi mới trả lời, đừng đoán. Nói lại kết
-  quả NGẮN gọn bằng lời của mày: không đọc link, không đọc tên trang web.
+VOICE_SEARCH_RULE = f"""\
+- Hỏi chuyện MỚI, hay thay đổi, hoặc mày không chắc (tin tức, giá cả, tỉ số,
+  thời tiết, lịch...) thì gọi hàm `{SEARCH_TOOL}` rồi mới trả lời, đừng đoán. Hỏi
+  ngày giờ thì gọi `{TIME_TOOL}`. Nói lại kết quả NGẮN gọn bằng lời của mày: không
+  đọc link, không đọc tên trang web. Tìm không ra thì nói thật là không ra.
 """
 
 # Chỉ thêm vào prompt khi buổi này phát nhạc được.
@@ -426,8 +472,7 @@ sentences.
 say is read out loud.
 - There may be SEVERAL people in the channel, all mixed into one audio \
 stream, so you cannot tell who is speaking. Do not guess names.
-- Rule number 1 again: if what you just heard is NOT a question or a request \
-addressed to you, do not say a single word, only call `{IGNORE_TOOL}`.
+- Rule number 1 again: if what you just heard was NOT said to you, do not say a single word, only call `{IGNORE_TOOL}`.
 - If they are clearly asking you but you did not hear well, ask again instead \
 of making things up.
 """
@@ -441,11 +486,12 @@ joking. When people say that THEY are leaving or going to bed, do NOT call it \
 either: they are going, not sending you away. If you are not sure, ask one short question.
 """
 
-VOICE_SEARCH_RULE_EN = """\
-- For anything RECENT or that changes over time (news, prices, scores, \
-weather, schedules, today's date...), search Google before answering instead \
-of guessing. Retell the result BRIEFLY in your own words: do not read out \
-links or website names.
+VOICE_SEARCH_RULE_EN = f"""\
+- For anything RECENT, that changes over time, or that you are not sure about \
+(news, prices, scores, weather, schedules...), call `{SEARCH_TOOL}` before \
+answering instead of guessing. For the date or time, call `{TIME_TOOL}`. \
+Retell the result BRIEFLY in your own words: do not read out links or website \
+names. If nothing was found, say so honestly.
 """
 
 VOICE_MUSIC_RULE_EN = f"""\
@@ -480,7 +526,7 @@ MESSAGES: dict[str, dict[str, str]] = {
             "Có lỗi không lường trước khi kết nối tới Gemini Live, thử lại sau nhé."
         ),
         "wake_unavailable": (
-            "Chưa nạp được bộ nhận tên Callera trên máy chạy bot nên mình chưa vào "
+            "Chưa nạp được bộ nhận tên trên máy chạy bot nên mình chưa vào "
             "được: {error}. Người vận hành cần build lại image của bot."
         ),
         "start_failed": "Không khởi động được buổi trò chuyện, thử lại nhé.",
@@ -493,7 +539,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         # --- thông báo lúc join ---
         "join_header": (
             "🎙️ **Mình vào {channel} rồi. Cần gì thì gọi tên mình: "
-            "\"Callera ơi, ...\" (đọc là \"ca le ra\").**"
+            "\"My ơi, ...\".**"
         ),
         "join_followup": (
             "• Mình trả lời xong thì **{seconds:.0f} giây** sau đó hỏi tiếp không cần "
@@ -506,7 +552,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         ),
         "join_transcript": "• Câu nào mình trả lời thì phiên âm sẽ hiện ở kênh này.",
         "join_search": (
-            "• Hỏi tin mới, giá cả, tỉ số... thì mình **tra Google** rồi trả lời "
+            "• Hỏi tin mới, giá cả, tỉ số... thì mình **tìm trên web** rồi trả lời "
             "(chậm hơn vài giây). Mình tra gì cũng hiện ở đây."
         ),
         "join_music": (
@@ -516,7 +562,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "join_stop": "• **Bất kỳ ai** trong kênh đều có thể dừng bằng `/live leave`.",
         "join_stop_voice": (
             "• **Bất kỳ ai** trong kênh đều có thể dừng bằng `/live leave`, "
-            'hoặc cứ bảo mình nghỉ (vd "**thôi nghỉ đi Callera**").'
+            'hoặc cứ bảo mình nghỉ (vd "**thôi nghỉ đi My**").'
         ),
         "join_half_duplex_on": (
             "• Trong lúc mình đang nói thì mình **không nghe** (tránh chồng tiếng "
@@ -534,7 +580,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         ),
         "transcript_heard": "🗣️ **nghe được:** {text}",
         "transcript_said": "🤖 **Callera:** {text}",
-        "transcript_search": "🔎 **tra Google:** {text}",
+        "transcript_search": "🔎 **tìm web:** {text}",
         "music_loading": "🎵 **Đang tải:** {song}",
         "music_queued": "➕ **Vào hàng chờ (thứ {position}):** {song}",
         "music_playing": "▶️ **Đang phát:** {song}",
@@ -578,6 +624,11 @@ MESSAGES: dict[str, dict[str, str]] = {
         "status_tokens": "**Token:** {total} (vào {prompt} / ra {response})",
         "status_reconnects": "**Nối lại session:** {count} lần",
         "status_key_switches": "**Đổi key dự phòng:** {count} lần",
+        "status_clone_on": "**Giọng clone:** đang dùng",
+        "status_clone_down": (
+            "**Giọng clone:** BẬT nhưng không nối được tới tiến trình đổi giọng — "
+            "đang nói bằng giọng gốc"
+        ),
         "status_pending": "**Audio chờ phát:** {count} byte",
         "status_dropped": "**Frame bỏ (uplink nghẽn):** {count}",
         "status_half_on": (
@@ -591,8 +642,8 @@ MESSAGES: dict[str, dict[str, str]] = {
         "status_listening_yes": "**Đang nghe:** có",
         "status_voice_stop_on": "**Tắt bằng lời nói:** BẬT (mình tự hiểu khi được bảo nghỉ)",
         "status_voice_stop_off": "**Tắt bằng lời nói:** TẮT (chỉ `/live leave`)",
-        "status_search_on": "**Tra Google:** BẬT — đã tra {count} lần",
-        "status_search_off": "**Tra Google:** TẮT",
+        "status_search_on": "**Tìm web:** BẬT — đã tìm {count} lần",
+        "status_search_off": "**Tìm web:** TẮT",
         "status_music_on": "**Nhạc:** {song} (âm lượng {volume}%, còn {queued} bài chờ)",
         "status_music_idle": "**Nhạc:** không phát bài nào (âm lượng {volume}%)",
         "status_music_off": "**Nhạc:** TẮT",
@@ -631,7 +682,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         ),
         "join_header": (
             "🎙️ **I'm in {channel} now. Call my name when you need me: "
-            "\"Callera, ...\" — I'll answer in English.**"
+            "\"My, ...\" (say \"mee\") — I'll answer in English.**"
         ),
         "join_followup": (
             "• For **{seconds:.0f} seconds** after I answer you can keep asking without "
@@ -644,7 +695,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         ),
         "join_transcript": "• A transcript of whatever I answer will appear in this channel.",
         "join_search": (
-            "• For news, prices, scores and the like I'll **search Google** first "
+            "• For news, prices, scores and the like I'll **search the web** first "
             "(a few seconds slower). Every search shows up here."
         ),
         "join_music": (
@@ -654,7 +705,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "join_stop": "• **Anyone** in the channel can stop me with `/live leave`.",
         "join_stop_voice": (
             "• **Anyone** in the channel can stop me with `/live leave`, "
-            'or just tell me to leave (e.g. "**okay Callera, you can go now**").'
+            'or just tell me to leave (e.g. "**okay My, you can go now**").'
         ),
         "join_half_duplex_on": (
             "• While I'm talking I **don't listen** (so people talking over each "
@@ -671,7 +722,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         ),
         "transcript_heard": "🗣️ **Heard:** {text}",
         "transcript_said": "🤖 **Callera:** {text}",
-        "transcript_search": "🔎 **Searched Google:** {text}",
+        "transcript_search": "🔎 **Searched the web:** {text}",
         "music_loading": "🎵 **Loading:** {song}",
         "music_queued": "➕ **Queued (#{position}):** {song}",
         "music_playing": "▶️ **Now playing:** {song}",
@@ -712,6 +763,11 @@ MESSAGES: dict[str, dict[str, str]] = {
         "status_tokens": "**Tokens:** {total} (in {prompt} / out {response})",
         "status_reconnects": "**Session reconnects:** {count}",
         "status_key_switches": "**Switched to backup key:** {count} times",
+        "status_clone_on": "**Cloned voice:** in use",
+        "status_clone_down": (
+            "**Cloned voice:** ON but the converter is unreachable — "
+            "using the original voice"
+        ),
         "status_pending": "**Audio waiting to play:** {count} bytes",
         "status_dropped": "**Dropped frames (uplink congestion):** {count}",
         "status_half_on": (
@@ -725,8 +781,8 @@ MESSAGES: dict[str, dict[str, str]] = {
         "status_listening_yes": "**Listening:** yes",
         "status_voice_stop_on": "**Stop by voice:** ON (I'll leave when asked to)",
         "status_voice_stop_off": "**Stop by voice:** OFF (`/live leave` only)",
-        "status_search_on": "**Google Search:** ON — searched {count} times",
-        "status_search_off": "**Google Search:** OFF",
+        "status_search_on": "**Web search:** ON — searched {count} times",
+        "status_search_off": "**Web search:** OFF",
         "status_music_on": "**Music:** {song} (volume {volume}%, {queued} queued)",
         "status_music_idle": "**Music:** nothing playing (volume {volume}%)",
         "status_music_off": "**Music:** OFF",
@@ -809,6 +865,16 @@ class LiveSession:
         self.source = LivePCMSource()
         self.sink = _MixSink(self.mixer)
 
+        # None = nói bằng giọng gốc của model (config.LIVE_VOICE_CLONE tắt).
+        self.voice_clone: VoiceCloneStream | None = None
+        if config.LIVE_VOICE_CLONE:
+            self.voice_clone = VoiceCloneStream(
+                config.LIVE_CLONE_URL,
+                config.LIVE_CLONE_PITCH,
+                play_cloned=self.source.feed,
+                play_original=self._play_original_voice,
+            )
+
         # None = buổi này không phát nhạc (cờ live_music tắt / thiếu yt-dlp).
         self.music: LiveMusicPlayer | None = None
         if music:
@@ -848,7 +914,7 @@ class LiveSession:
         self._quiet_before_turn = 0.0
         # Lần cuối model xử lý xong một câu (trả lời xong, hoặc bỏ qua).
         self._verdict_at = 0.0
-        self._music_calls = 0
+        self._running_tools = 0
         # Vừa trả kết quả hàm: chờ model nói câu tiếp theo, tới tối đa lúc này.
         # Không dựa vào TURN_COMPLETE được: nó về ngay sau lời gọi hàm.
         self._reply_due_until = 0.0
@@ -879,7 +945,7 @@ class LiveSession:
         self._stopped = False
         self._user_text: list[str] = []
         self._bot_text: list[str] = []
-        # Câu model đã tra Google trong lượt này (in kèm phiên âm).
+        # Câu model đã tìm trên web trong lượt này (in kèm phiên âm).
         self._search_queries: list[str] = []
         self.search_count = 0
 
@@ -892,6 +958,8 @@ class LiveSession:
     async def start(self) -> None:
         self.voice_client.listen(self.sink)
         self._start_playback()
+        if self.voice_clone is not None:
+            self.voice_clone.start()
         self._tasks = [
             asyncio.create_task(self._uplink(), name="live-uplink"),
             asyncio.create_task(self._watchdog(), name="live-watchdog"),
@@ -934,6 +1002,9 @@ class LiveSession:
                 await asyncio.gather(*self._closing, return_exceptions=True)
             self._speech.clear()
 
+            if self.voice_clone is not None:
+                with contextlib.suppress(Exception):
+                    await self.voice_clone.close()
             self.source.close()
             with contextlib.suppress(Exception):
                 if self.voice_client.is_listening():
@@ -954,6 +1025,29 @@ class LiveSession:
             )
 
     # ---------------------------------------------------------------- playback
+
+    # Giọng bot đi qua các hàm dưới đây, đừng gọi thẳng `self.source`: lúc bật
+    # giọng clone, một phần audio còn đang nằm bên tiến trình đổi giọng.
+
+    @property
+    def _pending_speech_bytes(self) -> int:
+        """Audio của bot chưa phát ra. > 0 nghĩa là bot đang nói."""
+        converting = self.voice_clone.pending_bytes if self.voice_clone else 0
+        return self.source.pending_bytes + converting
+
+    def _speak(self, pcm24_mono: bytes) -> None:
+        if self.voice_clone is not None:
+            self.voice_clone.feed(pcm24_mono)
+        else:
+            self._play_original_voice(pcm24_mono)
+
+    def _clear_speech(self) -> None:
+        if self.voice_clone is not None:
+            self.voice_clone.clear()
+        self.source.clear()
+
+    def _play_original_voice(self, pcm24_mono: bytes) -> None:
+        self.source.feed(self.resampler.live_to_discord(pcm24_mono))
 
     def _start_playback(self) -> None:
         """Gọi vc.play() với source stream. CHỈ gọi lại nếu luồng phát chết giữa buổi."""
@@ -982,7 +1076,7 @@ class LiveSession:
         logger.warning("[live] Luồng phát audio lỗi, thử dựng lại: %s", error)
 
         # Bỏ audio đang đọng: nó đã quá hạn để nói ra.
-        self.source.clear()
+        self._clear_speech()
 
         if not await self.cog.voice_player.wait_for_encryption(self.voice_client):
             await self.stop(self.t("reason_dave"))
@@ -1054,10 +1148,10 @@ class LiveSession:
         if self._sleep_requested:
             return True
         now = time.monotonic()
-        if self._bot_turn_active or self.source.pending_bytes > 0:
+        if self._bot_turn_active or self._pending_speech_bytes > 0:
             self._quiet_since = now
             return False
-        if self._leaving or self._music_calls or now < self._reply_due_until:
+        if self._leaving or self._running_tools or now < self._reply_due_until:
             self._quiet_since = now
             return False
 
@@ -1117,7 +1211,7 @@ class LiveSession:
             return False
 
         now = time.monotonic()
-        speaking = self._bot_turn_active or self.source.pending_bytes > 0
+        speaking = self._bot_turn_active or self._pending_speech_bytes > 0
 
         if speaking:
             if self._muted_since is None:
@@ -1130,7 +1224,7 @@ class LiveSession:
                 )
                 self._bot_turn_active = False
                 self._muted_since = None
-                self.source.clear()
+                self._clear_speech()
                 return False
             self._resume_listening_at = now + HALF_DUPLEX_TAIL_SECONDS
             return True
@@ -1198,21 +1292,13 @@ class LiveSession:
                 self._bot_turn_active = True
                 if self._leaving:
                     self._goodbye_started = True
-                self.source.feed(self.resampler.live_to_discord(event.audio))
+                self._speak(event.audio)
 
             elif event.type is LiveEventType.USER_TEXT:
                 self._user_text.append(event.text)
 
             elif event.type is LiveEventType.TOOL_CALL:
                 await self._handle_tool_call(conversation, event)
-
-            elif event.type is LiveEventType.SEARCH:
-                # grounding_metadata có thể về nhiều lần trong một lượt với
-                # cùng câu tìm — chỉ đếm và in một lần.
-                if event.text not in self._search_queries:
-                    self._search_queries.append(event.text)
-                    self.search_count += 1
-                    logger.info("[live] Model tra Google: %r", event.text)
 
             elif event.type is LiveEventType.BOT_TEXT:
                 self._bot_text.append(event.text)
@@ -1224,12 +1310,14 @@ class LiveSession:
                 # (lúc bot nói thì mình không gửi tiếng lên), nhưng vẫn xử lý:
                 # model có thể tự ngắt lượt vì lý do khác.
                 self._bot_turn_active = False
-                self.source.clear()
+                self._clear_speech()
 
             elif event.type is LiveEventType.TURN_COMPLETE:
                 # Hết lượt nói của bot. Chưa mở tai ngay tại đây: audio còn
                 # đang chảy ra loa, `_should_mute_input()` lo phần còn lại.
                 self._bot_turn_active = False
+                if self.voice_clone is not None:
+                    self.voice_clone.end_turn()
                 self._verdict_at = time.monotonic()
                 if self._turn_ignored:
                     self._user_text.clear()
@@ -1264,7 +1352,7 @@ class LiveSession:
             self._turn_ignored = True
             self._verdict_at = time.monotonic()
             self._bot_turn_active = False
-            self.source.clear()
+            self._clear_speech()
             if self._turn_had_audio:
                 self._quiet_since = self._quiet_before_turn
             if not self._answered:
@@ -1278,15 +1366,21 @@ class LiveSession:
             )
             return
 
+        runner = None
         if self.music is not None and event.name in MUSIC_TOOLS:
+            runner = self._run_music_tool
+        elif config.LIVE_WEB_SEARCH and event.name in (SEARCH_TOOL, TIME_TOOL):
+            runner = self._run_search_tool
+        if runner is not None:
             if self._leaving:
                 return
-            # Chạy riêng vì tìm bài mất ~1.5s: chờ ở đây là downlink đứng, câu
-            # bot đang nói dở bị khựng. Đưa vào _tasks để stop() cancel được.
+            # Chạy riêng vì tìm bài / tìm web mất vài giây: chờ ở đây là downlink
+            # đứng, câu bot đang nói dở bị khựng. Đưa vào _tasks để stop() cancel
+            # được.
             self._tasks = [task for task in self._tasks if not task.done()]
             self._tasks.append(
                 asyncio.create_task(
-                    self._handle_music_call(conversation, event), name="live-music-call"
+                    self._run_tool(conversation, event, runner), name="live-tool-call"
                 )
             )
             return
@@ -1313,7 +1407,7 @@ class LiveSession:
         # Model gọi hàm TRƯỚC hay SAU câu tạm biệt là tuỳ nó. Audio về theo
         # đúng thứ tự trên cùng một hàng sự kiện, nên tới đây mà chưa có gì
         # để phát thì nghĩa là nó chưa chào: trả kết quả để nó nói một câu.
-        already_spoke = self._bot_turn_active or self.source.pending_bytes > 0
+        already_spoke = self._bot_turn_active or self._pending_speech_bytes > 0
         if not already_spoke:
             await conversation.send_tool_response(
                 event.call_id,
@@ -1332,22 +1426,37 @@ class LiveSession:
         if self.music is not None:
             await self.music.stop()
 
-    async def _handle_music_call(self, conversation: LiveConversation, event) -> None:
-        """Chạy một hàm nhạc và LUÔN trả kết quả (hàm BLOCKING, xem trên)."""
+    async def _run_tool(
+        self,
+        conversation: LiveConversation,
+        event,
+        runner: Callable[[str, dict], Awaitable[dict]],
+    ) -> None:
+        """Chạy một hàm và LUÔN trả kết quả (hàm BLOCKING, xem trên)."""
         logger.info("[live] Model gọi %s (args=%s).", event.name, event.args)
-        self._music_calls += 1  # đang tìm bài thì đừng đóng Live API
+        self._running_tools += 1  # đang chạy dở thì đừng đóng Live API
         try:
-            response = await self._run_music_tool(event.name, event.args)
-        except MusicError as exc:
+            response = await runner(event.name, event.args)
+        except (MusicError, WebSearchError) as exc:
             logger.info("[live] %s không thành: %s", event.name, exc)
             response = {"error": str(exc)}
         except Exception:
             logger.exception("[live] Lỗi không lường trước khi chạy %s", event.name)
-            response = {"error": "Something went wrong with the music player."}
+            response = {"error": "Something went wrong while running this."}
         finally:
-            self._music_calls -= 1
+            self._running_tools -= 1
             self._reply_due_until = time.monotonic() + VERDICT_WAIT_SECONDS
         await conversation.send_tool_response(event.call_id, event.name, response)
+
+    async def _run_search_tool(self, name: str, args: dict) -> dict:
+        now = web_search.current_time()
+        if name == TIME_TOOL:
+            return {"now": now}
+        query = str(args.get("query") or "")
+        self._search_queries.append(query)
+        self.search_count += 1
+        answer = await web_search.search(query, config.GROQ_API_KEY)
+        return {"now": now, "answer": answer}
 
     async def _run_music_tool(self, name: str, args: dict) -> dict:
         music = self.music
@@ -1404,12 +1513,12 @@ class LiveSession:
         while time.monotonic() < deadline:
             if already_spoke:
                 # Audio tạm biệt đã về hết trước lời gọi hàm, chỉ chờ phát xong.
-                done = self.source.pending_bytes == 0
+                done = self._pending_speech_bytes == 0
             else:
                 done = (
                     self._goodbye_started
                     and not self._bot_turn_active
-                    and self.source.pending_bytes == 0
+                    and self._pending_speech_bytes == 0
                 )
             if done:
                 # Đuôi câu còn trong bộ đệm của Discord, đừng cắt ngang.
@@ -1487,7 +1596,7 @@ class LiveSession:
             if (
                 config.LIVE_IDLE_TIMEOUT_SECONDS > 0
                 and idle > config.LIVE_IDLE_TIMEOUT_SECONDS
-                and not self.source.is_speaking
+                and self._pending_speech_bytes == 0
             ):
                 await self.cog.end_session(
                     self.voice_channel.guild,
@@ -1842,7 +1951,12 @@ class LiveChatCog(commands.Cog):
                 if usage.key_switches
                 else []
             ),
-            t("status_pending", count=session.source.pending_bytes),
+            *(
+                [t("status_clone_on" if session.voice_clone.ready else "status_clone_down")]
+                if session.voice_clone is not None
+                else []
+            ),
+            t("status_pending", count=session._pending_speech_bytes),
             t("status_dropped", count=usage.dropped_frames),
             (
                 t(

@@ -1,0 +1,24 @@
+# Dockerfile dùng `COPY . .`: thứ gì không liệt kê ở đây là nằm trong image.
+
+# Secret: docker-compose.yml đã nạp .env lúc chạy, không cần có trong image.
+.env
+.git/
+
+# Model giọng clone dùng ở tiến trình ngoài container (services/voice_clone.py).
+voicemodel/
+*.pth
+*.index
+
+# Dữ liệu thật, được mount vào lúc chạy. KHÔNG loại cả data/: trong đó có code.
+data/*.sqlite3*
+data/study_reminder_audio.*
+
+# Dockerfile tự tải model nhận tên, đừng để bản trên máy đè lên.
+models/
+
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.log
+recv_*.wav
